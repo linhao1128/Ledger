@@ -140,7 +140,7 @@ const ui = {
 };
 
 // ---------- rendering ----------
-const TITLES = { daily: '记一笔', bills: '每月账单', reserve: '年度预留', accounts: '户口余额', summary: '总结', settings: '设置' };
+const TITLES = { daily: '首页', bills: '每月账单', reserve: '年度预留', accounts: '户口余额', summary: '总结', settings: '设置' };
 function render(keepScroll) {
   document.querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === ui.tab ? 'page' : 'false'));
   $('#title').textContent = TITLES[ui.tab];
@@ -148,6 +148,7 @@ function render(keepScroll) {
   const top = view.scrollTop;
   view.innerHTML = VIEWS[ui.tab]();
   view.scrollTop = keepScroll ? top : 0;
+  $('#fab').hidden = ui.tab !== 'daily';
 }
 
 function setupBanner() {
@@ -159,7 +160,7 @@ function exportBanner() {
   const d = daysSinceExport();
   if (d < db.settings.exportReminderDays) return '';
   const msg = d === Infinity ? '资料还没备份过。' : `已经 ${Math.floor(d)} 天没备份了。`;
-  return `<div class="banner warn"><span>${msg}资料只存在这部手机里。</span><button data-action="export">现在导出</button></div>`;
+  return `<div class="banner ${d >= 14 ? 'warn' : 'info'}"><span>${msg}资料只存在这部手机里。</span><button data-action="export">导出</button></div>`;
 }
 function methodChips(name, current) {
   return `<div class="chips" role="group">${METHODS.map(([k, v]) => `<button type="button" class="chip" data-chip="${name}" data-value="${k}" aria-pressed="${k === current}">${v}</button>`).join('')}</div>`;
@@ -181,6 +182,23 @@ function monthNav(which, ym) {
 
 const VIEWS = {};
 
+const CAT_ICON = { '外食': '🍜', '饮料零食': '🧋', '孩子': '🧒', '日用品': '🧴', '娱乐': '🎬', '其他': '📦' };
+const CAT_TINTS = ['t1', 't2', 't3', 't4', 't5', 't6'];
+function catIcon(c) {
+  const i = Math.max(0, db.settings.dailyCategories.indexOf(c));
+  const glyph = CAT_ICON[c] || esc(String(c || '?').slice(0, 1));
+  return `<span class="cat-ic ${CAT_TINTS[i % CAT_TINTS.length]}" aria-hidden="true">${glyph}</span>`;
+}
+function dayHeading(d) {
+  const t = today();
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  const yd = `${y.getFullYear()}-${pad(y.getMonth() + 1)}-${pad(y.getDate())}`;
+  const [, m, day] = d.split('-');
+  const wk = '日一二三四五六'[new Date(d + 'T00:00').getDay()];
+  const name = d === t ? '今天' : d === yd ? '昨天' : `星期${wk}`;
+  return `${name} · ${+m}月${+day}日`;
+}
+
 VIEWS.daily = () => {
   const ym = thisMonth();
   const list = entriesIn('daily', ym).sort(byDateDesc);
@@ -188,31 +206,78 @@ VIEWS.daily = () => {
   const budget = dailyBudget();
   const left = r2(budget - spent);
   const pct = budget > 0 ? Math.min(100, (spent / budget) * 100) : spent > 0 ? 100 : 0;
-  const cats = db.settings.dailyCategories;
-  if (!ui.cat || !cats.includes(ui.cat)) ui.cat = cats[0];
-  const proj = projectedLeft(ym);
+  const todaySpent = sum(list.filter((e) => e.date === today()));
+  const days = [];
+  for (const e of list) {
+    const last = days[days.length - 1];
+    if (last && last.date === e.date) last.items.push(e); else days.push({ date: e.date, items: [e] });
+  }
+  const dayHtml = days.map((d) => `<section class="day">
+      <div class="day-head"><span>${dayHeading(d.date)}</span><span class="num">−${money(sum(d.items))}</span></div>
+      <ul class="list">${d.items.map((e) => `<li><button class="item" data-action="edit" data-id="${e.id}">
+        ${catIcon(e.category)}
+        <span class="main"><span class="t">${esc(e.note || e.category)}</span><span class="s">${esc(e.note ? e.category : '')}${e.note ? ' · ' : ''}${METHOD_SHORT[e.method] || ''}</span></span>
+        <span class="amount">${money(e.amount)}</span></button></li>`).join('')}</ul></section>`).join('');
   return `${setupBanner()}${exportBanner()}
-  <section class="card hero">
-    <div class="label">${ymLabel(ym)} 日常开销还剩</div>
+  <section class="hero-card">
+    <div class="hero-top"><span>${+ym.slice(5)}月 日常开销还剩</span><span>今天 ${money(todaySpent)}</span></div>
     <div class="big ${left < 0 ? 'neg' : ''}">${money(left)}</div>
     <div class="bar ${left < 0 ? 'over' : ''}"><i style="width:${pct}%"></i></div>
-    <div class="sub"><span>已用 ${money(spent)}</span><span>预算 ${money(budget)}</span></div>
-    ${isSetUp() ? `<div class="sub"><span>预计月底结余（含账单）</span><span class="${proj < 0 ? 'up' : ''}">${money(proj)}</span></div>` : ''}
+    <div class="hero-sub"><span>已用 ${money(spent)}</span><span>预算 ${money(budget)}</span></div>
   </section>
-  <form class="card" data-form="daily" autocomplete="off">
-    <label class="field"><span>金额</span><div class="amount-wrap"><input class="input amount-input" name="amount" inputmode="decimal" enterkeyhint="done" placeholder="0" required></div></label>
-    <div class="field"><span>分类</span><div class="chips">${cats.map((c) => `<button type="button" class="chip" data-chip="cat" data-value="${esc(c)}" aria-pressed="${c === ui.cat}">${esc(c)}</button>`).join('')}</div></div>
-    <div class="field"><span>怎么付</span>${methodChips('method', ui.method)}</div>
-    <div class="two">
-      <label class="field"><span>备注</span><input class="input" name="note" placeholder="例如：麦当劳" enterkeyhint="done"></label>
-      <label class="field"><span>日期</span><input class="input" type="date" name="date" value="${today()}" max="${today()}"></label>
-    </div>
-    <button class="btn block" type="submit">记下来</button>
-  </form>
-  <section class="card"><h2>本月记录<small>${list.length} 笔</small></h2>
-    ${list.length ? `<ul class="list">${list.map((e) => entryRow(e)).join('')}</ul>` : '<div class="empty">这个月还没有记录</div>'}
-  </section>`;
+  ${dayHtml || `<div class="empty-state"><div class="empty-ic">🧾</div><div>这个月还没有记录</div><div class="muted small">按右下角的 ＋ 记第一笔</div></div>`}
+  <div class="fab-space"></div>`;
 };
+
+// ---------- add / edit a daily entry (keypad sheet) ----------
+function openAdd(id) {
+  const e = id ? db.entries.find((x) => x.id === id) : null;
+  const cats = [...new Set([...db.settings.dailyCategories, ...(e ? [e.category] : [])])];
+  const cat = e ? e.category : (cats.includes(ui.cat) ? ui.cat : cats[0]);
+  const method = e ? e.method : ui.method;
+  const amt = e ? String(e.amount) : '';
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', 'del'];
+  openSheet({
+    title: e ? '修改记录' : '记一笔',
+    body: `<input type="hidden" name="amount" value="${amt}">
+      <div class="amt-display"><span>RM</span><b data-amt>${amt || '0'}</b></div>
+      <div class="cat-grid">${cats.map((c) => `<button type="button" class="cat-btn" data-chip="cat" data-value="${esc(c)}" aria-pressed="${c === cat}">${catIcon(c)}<span>${c.length > 3 ? esc(c.slice(0, Math.ceil(c.length / 2))) + '<br>' + esc(c.slice(Math.ceil(c.length / 2))) : esc(c)}</span></button>`).join('')}</div>
+      <div class="seg" role="group" aria-label="怎么付">${METHODS.map(([k]) => `<button type="button" data-chip="method" data-value="${k}" aria-pressed="${k === method}">${METHOD_SHORT[k]}</button>`).join('')}</div>
+      <div class="note-row"><input class="input" name="note" value="${esc(e ? e.note : '')}" placeholder="备注，例如：麦当劳" enterkeyhint="done"><input class="input date-chip" type="date" name="date" value="${e ? e.date : today()}" max="${today()}" aria-label="日期"></div>
+      <div class="keypad">${keys.map((k) => `<button type="button" data-action="key" data-key="${k}" ${k === 'del' ? 'aria-label="删除"' : ''}>${k === 'del' ? '⌫' : k}</button>`).join('')}</div>`,
+    submit: e ? '保存' : '记下来',
+    danger: e ? '删除' : null,
+    onDanger: () => { if (confirm('确定删除这笔记录？')) { deleteEntry(e.id); toast('已删除'); return true; } return false; },
+    onSubmit: (fd, form) => {
+      const c = readCommon(fd);
+      if (!c) return false;
+      const pick = (g) => (form.querySelector(`[data-chip="${g}"][aria-pressed="true"]`) || {}).dataset;
+      const category = (pick('cat') || {}).value || cats[0];
+      const m = (pick('method') || {}).value || 'cash';
+      ui.cat = category; ui.method = m; db.meta.lastMethod = m;
+      upsertEntry(Object.assign(e ? { ...e } : { id: uid(), type: 'daily' }, { category, method: m }, c));
+      toast(e ? '已更新' : `已记 ${money(c.amount)} ${category}`);
+      return true;
+    },
+    noAutofocus: true,
+  });
+  sheet.classList.add('keypad-sheet');
+}
+function keyPress(k) {
+  const form = sheet.querySelector('form');
+  if (!form || !form.amount) return;
+  let v = form.amount.value;
+  if (k === 'del') v = v.slice(0, -1);
+  else if (k === '.') { if (!v.includes('.')) v = (v || '0') + '.'; }
+  else {
+    const [i, d] = v.split('.');
+    if (d !== undefined && d.length >= 2) return;
+    if (d === undefined && i.length >= 6) return;
+    v = v === '0' ? k : v + k;
+  }
+  form.amount.value = v;
+  sheet.querySelector('[data-amt]').textContent = v || '0';
+}
 
 VIEWS.bills = () => {
   const ym = ui.billMonth;
@@ -306,44 +371,86 @@ VIEWS.accounts = () => {
 
 VIEWS.summary = () => {
   const ym = ui.sumMonth;
+  const income = db.settings.income;
   const daily = entriesIn('daily', ym);
   const bills = entriesIn('bill', ym);
   const res = entriesIn('reserve', ym);
-  const income = db.settings.income;
-  const dailyT = sum(daily), billsT = sum(bills), resT = sum(res);
-  const saved = sum(bills.filter((e) => reserveKeys().has(e.category) || /存款/.test(billName(e.category))));
-  const leftover = r2(income - billsT - dailyT);
+  const isSaving = (e) => reserveKeys().has(e.category) || /存款/.test(billName(e.category));
+  const fixedT = sum(bills.filter((e) => !isSaving(e)));
+  const saveT = sum(bills.filter(isSaving));
+  const dailyT = sum(daily);
+  const used = r2(fixedT + saveT + dailyT);
+  const rest = r2(income - used);
+  const paidKeys = new Set(bills.map((e) => e.category));
+  const unpaid = db.settings.bills.filter((b) => !paidKeys.has(b.key));
+  const unpaidT = r2(unpaid.reduce((a, b) => a + (+b.amount || 0), 0));
+
+  // 1) where the income went: one part-to-whole bar, 3 series + neutral remainder
+  const base = Math.max(income, used, 1);
+  const segs = [
+    { k: 's1', label: '固定账单', v: fixedT, hint: '房贷、车贷、家用、水电、保险等' },
+    { k: 's2', label: '存钱', v: saveT, hint: '存款 + 年度预留' },
+    { k: 's3', label: '日常开销', v: dailyT, hint: `预算 ${money(dailyBudget())}` },
+    { k: 'rest', label: rest >= 0 ? '还没用' : '超支', v: Math.abs(rest), hint: unpaid.length && rest >= 0 ? `其中 ${unpaid.length} 项账单还没付，约 ${money(unpaidT)}` : '' },
+  ];
+  const bar = segs.filter((s) => s.v > 0 && !(s.k === 'rest' && rest < 0))
+    .map((s) => `<i class="seg-${s.k}" style="flex-grow:${s.v}" title="${s.label} ${money(s.v)}"></i>`).join('');
+  const legend = segs.map((s) => `<div class="lg-row"><span class="sw seg-${s.k}${s.k === 'rest' && rest < 0 ? ' over' : ''}"></span>
+      <span class="lg-main"><span>${s.label}</span>${s.hint ? `<small>${esc(s.hint)}</small>` : ''}</span>
+      <span class="lg-v ${s.k === 'rest' && rest < 0 ? 'up' : ''}">${s.k === 'rest' && rest < 0 ? '−' : ''}${money(s.v)}<small>${income ? Math.round((s.v / income) * 100) + '%' : ''}</small></span></div>`).join('');
+
+  // 2) daily spending by category (single series, sorted, direct labels)
   const cats = [...new Set([...db.settings.dailyCategories, ...daily.map((e) => e.category)])]
-    .map((c) => ({ c, v: sum(daily.filter((e) => e.category === c)) })).filter((x) => x.v > 0).sort((a, b) => b.v - a.v);
-  const max = Math.max(1, ...cats.map((x) => x.v));
-  const all = [...daily, ...bills, ...res];
-  const methods = METHODS.map(([k, v]) => ({ k: v, v: sum(all.filter((e) => e.method === k)) })).filter((x) => x.v > 0);
-  const mmax = Math.max(1, ...methods.map((x) => x.v));
-  const variable = db.settings.bills.filter((b) => b.variable);
+    .map((c) => ({ c, v: sum(daily.filter((e) => e.category === c)), n: daily.filter((e) => e.category === c).length }))
+    .filter((x) => x.v > 0).sort((a, b) => b.v - a.v);
+  const cmax = Math.max(1, ...cats.map((x) => x.v));
+  const budget = dailyBudget();
+  const catHtml = cats.map((x) => `<div class="cbar">${catIcon(x.c)}<div class="cbar-main"><div class="row small"><span>${esc(x.c)} <span class="muted">${x.n} 笔</span></span><span class="num"><b>${money(x.v)}</b></span></div>
+      <div class="bar thin"><i style="width:${(x.v / cmax) * 100}%"></i></div></div></div>`).join('');
+
+  // 3) bills that differ from budget
+  const diffs = db.settings.bills.map((b) => { const e = billEntry(b.key, ym); return e ? { b, e, d: r2(e.amount - b.amount) } : null; })
+    .filter((x) => x && x.d !== 0).sort((a, b) => b.d - a.d);
+  const diffHtml = diffs.map(({ b, e, d }) => `<div class="diff-row"><span class="diff-ic ${d > 0 ? 'up-bg' : 'down-bg'}" aria-hidden="true">${d > 0 ? '▲' : '▼'}</span>
+      <span class="lg-main"><span>${esc(b.name)}</span><small>预算 ${money(b.amount)} · 实际 ${money(e.amount)}</small></span>
+      <span class="lg-v ${d > 0 ? 'up' : 'down'}">${d > 0 ? '多' : '少'} ${money(Math.abs(d))}</span></div>`).join('');
+
+  // 4) variable bills: last 6 months, bars + dashed budget line
   const months = [-5, -4, -3, -2, -1, 0].map((k) => addMonths(ym, k));
-  const trend = variable.map((b) => {
+  const trend = db.settings.bills.filter((b) => b.variable).map((b) => {
     const vals = months.map((m) => { const e = billEntry(b.key, m); return e ? e.amount : null; });
-    const tmax = Math.max(1, ...vals.filter((v) => v != null));
-    return `<div style="margin-bottom:10px"><div class="row small"><strong>${esc(b.name)}</strong><span class="muted">预算 ${money(b.amount)}</span></div>
-      <div class="trend">${vals.map((v, i) => `<div class="col ${v == null ? 'none' : ''}">${v == null ? '' : `<b>${Math.round(v)}</b>`}<i style="height:${v == null ? 2 : Math.max(4, (v / tmax) * 64)}px"></i><span>${+months[i].slice(5)}月</span></div>`).join('')}</div></div>`;
+    if (vals.every((v) => v == null)) return '';
+    const tmax = Math.max(b.amount, ...vals.filter((v) => v != null)) * 1.15;
+    const H = 72;
+    const lineY = H - (b.amount / tmax) * H;
+    return `<div class="trend-block"><div class="row small"><strong>${esc(b.name)}</strong><span class="muted">虚线 = 预算 ${money(b.amount)}</span></div>
+      <div class="trend2" style="height:${H + 34}px">
+        <div class="budget-line" style="top:${lineY + 16}px"></div>
+        ${vals.map((v, i) => `<div class="tcol"><span class="tv">${v == null ? '' : Math.round(v)}</span><div class="tbar-wrap" style="height:${H}px"><i class="${v != null && v > b.amount ? 'over' : ''}" style="height:${v == null ? 0 : Math.max(3, (v / tmax) * H)}px"></i></div><span class="tm">${+months[i].slice(5)}月</span></div>`).join('')}
+      </div></div>`;
   }).join('');
-  const billRows = db.settings.bills.map((b) => {
-    const e = billEntry(b.key, ym);
-    const d = e ? r2(e.amount - b.amount) : null;
-    return `<span>${esc(b.name)}</span><span class="v">${e ? money(e.amount) : '<span class="muted">未付</span>'}${d ? ` <small class="${d > 0 ? 'up' : 'down'}">${d > 0 ? '+' : ''}${money(d)}</small>` : ''}</span>`;
-  }).join('');
+
+  const all = [...daily, ...bills, ...res];
+  const methods = METHODS.map(([k]) => ({ k: METHOD_SHORT[k], v: sum(all.filter((e) => e.method === k)) })).filter((x) => x.v > 0);
+
   return `${monthNav('sumMonth', ym)}
-  <section class="card"><h2>这个月</h2><div class="kv">
-    <span>收入</span><span class="v">${money(income)}</span>
-    <span>账单（已付）</span><span class="v">−${money(billsT)}</span>
-    <span>日常开销</span><span class="v">−${money(dailyT)}</span>
-    <span class="total">结余</span><span class="v total ${leftover < 0 ? 'up' : 'down'}">${money(leftover)}</span>
-  </div>
-  <div class="muted small" style="margin-top:8px">账单里有 ${money(saved)} 是存款和预留。预留户口本月用掉 ${money(resT)}（不算在结余里）。</div></section>
-  <section class="card"><h2>日常开销分类</h2>${cats.length ? cats.map((x) => `<div class="hbar"><span>${esc(x.c)}</span><div class="bar"><i style="width:${(x.v / max) * 100}%"></i></div><span class="v">${money(x.v)}</span></div>`).join('') : '<div class="empty">没有记录</div>'}</section>
-  <section class="card"><h2>付款方式</h2>${methods.length ? methods.map((x) => `<div class="hbar"><span>${esc(x.k)}</span><div class="bar"><i style="width:${(x.v / mmax) * 100}%"></i></div><span class="v">${money(x.v)}</span></div>`).join('') : '<div class="empty">没有记录</div>'}</section>
-  ${variable.length ? `<section class="card"><h2>会变的账单<small>最近 6 个月</small></h2>${trend}</section>` : ''}
-  ${db.settings.bills.length ? `<section class="card"><h2>账单：实际 vs 预算</h2><div class="kv">${billRows}</div></section>` : ''}`;
+  <section class="hero-card">
+    <div class="hero-top"><span>${ymLabel(ym)} ${rest >= 0 ? '还剩' : '超支'}</span><span>收入 ${money(income)}</span></div>
+    <div class="big ${rest < 0 ? 'neg' : ''}">${money(Math.abs(rest))}</div>
+    <div class="hero-sub"><span>已花 ${money(used)}（含存钱）</span>${res.length ? `<span>预留户口用掉 ${money(sum(res))}</span>` : ''}</div>
+  </section>
+  <section class="card"><h2>收入分去了哪里</h2>
+    <div class="stack-bar" role="img" aria-label="${segs.map((s) => s.label + ' ' + money(s.v)).join('，')}">${bar}</div>
+    <div class="legend">${legend}</div>
+  </section>
+  <section class="card"><h2>日常开销<small>${money(dailyT)} / 预算 ${money(budget)}</small></h2>
+    ${catHtml || '<div class="empty">这个月没有日常开销记录</div>'}
+  </section>
+  <section class="card"><h2>账单跟预算不一样的</h2>
+    ${diffHtml || `<div class="empty">${bills.length ? '已付的账单都跟预算一样 👍' : '这个月还没记账单'}</div>`}
+  </section>
+  ${trend ? `<section class="card"><h2>会变的账单<small>最近 6 个月</small></h2>${trend}</section>` : ''}
+  ${methods.length ? `<section class="card"><h2>付款方式</h2><div class="kv">${methods.map((x) => `<span>${esc(x.k)}</span><span class="v">${money(x.v)}</span>`).join('')}</div></section>` : ''}`;
 };
 
 VIEWS.settings = () => {
@@ -398,8 +505,9 @@ VIEWS._rowTemplates = {
 // ---------- sheet (bottom dialog) ----------
 const sheet = $('#sheet');
 let sheetHandlers = {};
-function openSheet({ title, body, submit = '保存', onSubmit, danger, onDanger }) {
-  sheet.innerHTML = `<form class="sheet-body" data-form="sheet" autocomplete="off">
+function openSheet({ title, body, submit = '保存', onSubmit, danger, onDanger, noAutofocus }) {
+  sheet.classList.remove('keypad-sheet');
+  sheet.innerHTML = `<form class="sheet-body" data-form="sheet" autocomplete="off" tabindex="-1">
     <div class="sheet-head"><h3>${esc(title)}</h3><button type="button" class="icon-btn" data-action="sheetClose" aria-label="关闭">✕</button></div>
     ${body}
     <div class="sheet-actions">${danger ? `<button type="button" class="btn danger" data-action="sheetDanger">${esc(danger)}</button>` : ''}<button class="btn" type="submit">${esc(submit)}</button></div>
@@ -407,7 +515,8 @@ function openSheet({ title, body, submit = '保存', onSubmit, danger, onDanger 
   sheetHandlers = { onSubmit, onDanger };
   sheet.showModal();
   const first = sheet.querySelector('input[name="amount"]');
-  if (first) setTimeout(() => first.focus(), 50);
+  if (first && !noAutofocus) setTimeout(() => first.focus(), 50);
+  else sheet.querySelector('.sheet-body').focus({ preventScroll: true });
 }
 function closeSheet() { if (sheet.open) sheet.close(); }
 sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(); });
@@ -732,7 +841,9 @@ function toast(msg) {
 // ---------- events ----------
 const ACTIONS = {
   tab: (el) => { ui.tab = el.dataset.tab; render(); },
-  edit: (el) => editEntry(el.dataset.id),
+  edit: (el) => { const e = db.entries.find((x) => x.id === el.dataset.id); if (e && e.type === 'daily') openAdd(e.id); else editEntry(el.dataset.id); },
+  add: () => openAdd(),
+  key: (el) => keyPress(el.dataset.key),
   bill: (el) => openBill(el.dataset.key),
   payFixed,
   ccpay: ccPay,
