@@ -369,8 +369,9 @@ VIEWS.settings = () => {
     <div class="muted small" style="margin-bottom:10px">最后导出：${esc(last)}<br>共 ${live().length} 笔记录、${liveBalances().length} 个余额记录。${db.meta.persisted ? '' : '<br>提示：把 app 加到主画面，资料会保存得更稳。'}</div>
     <div class="stack">
       <button class="btn block" data-action="export">导出 CSV（存到 Google Drive）</button>
-      <label class="btn ghost block">从备份 CSV 恢复 / 合并<input type="file" accept=".csv,text/csv" data-import="csv" hidden></label>
-      <label class="btn ghost block">导入设置文件（.json）<input type="file" accept=".json,application/json" data-import="json" hidden></label>
+      <label class="btn ghost block">从备份 CSV 恢复 / 合并<input type="file" data-import="csv" hidden></label>
+      <label class="btn ghost block">导入设置文件（.json）<input type="file" data-import="json" hidden></label>
+      <button class="btn ghost block" data-action="pasteSettings">贴上设置内容（导入不了时用）</button>
       <button class="btn ghost block" data-action="exportSettings">导出设置文件</button>
     </div></section>
   <form data-form="settings" autocomplete="off">
@@ -682,19 +683,37 @@ async function doExport() {
 async function exportSettings() {
   await shareOrDownload(`记账设置-${stamp()}.json`, JSON.stringify({ app: 'family-ledger', settings: db.settings }, null, 2), 'application/json');
 }
+function applySettingsText(text) {
+  let obj;
+  try { obj = JSON.parse(String(text).replace(/^﻿/, '').trim()); }
+  catch (e) { throw new Error('内容不是正确的设置格式（JSON）。请确认整个文件都复制了。'); }
+  const s = obj.settings || obj;
+  if (!Array.isArray(s.bills)) throw new Error('这不是设置文件（找不到账单项目）');
+  if (!confirm(`用这个设置替换现在的？（记录不会被删除）\n\n收入 ${money(s.income || 0)}，${s.bills.length} 项账单，${(s.accounts || []).length} 个户口`)) return false;
+  db.settings = normalize({ settings: s }).settings;
+  save(); toast('设置已导入'); render();
+  return true;
+}
+function pasteSettings() {
+  openSheet({
+    title: '贴上设置内容',
+    body: `<div class="muted small" style="margin-bottom:10px">在 Google Drive 打开 我的设置.json → 全选 → 复制，再贴在下面。</div>
+      <textarea class="input" name="json" rows="8" style="font-family:monospace;font-size:13px" placeholder='{ "settings": ... }'></textarea>`,
+    submit: '导入',
+    onSubmit: (fd) => {
+      try { return applySettingsText(fd.get('json')) !== false; }
+      catch (e) { alert(e.message); return false; }
+    },
+  });
+}
 async function handleImport(input) {
   const f = input.files && input.files[0];
   if (!f) return;
-  const text = await f.text();
   input.value = '';
   try {
+    const text = await f.text();
     if (input.dataset.import === 'json') {
-      const obj = JSON.parse(text);
-      const s = obj.settings || obj;
-      if (!Array.isArray(s.bills)) throw new Error('不是设置文件');
-      if (!confirm('用这个文件替换现在的设置？（记录不会被删除）')) return;
-      db.settings = normalize({ settings: s }).settings;
-      save(); toast('设置已导入'); render();
+      applySettingsText(text);
     } else {
       const r = mergeCsv(text);
       toast(`新增 ${r.added} 笔，更新 ${r.updated} 笔`); render();
@@ -722,6 +741,7 @@ const ACTIONS = {
   month: (el) => { ui[el.dataset.which] = addMonths(ui[el.dataset.which], +el.dataset.step); render(true); },
   export: doExport,
   exportSettings,
+  pasteSettings,
   rowAdd: (el) => addRow(el.dataset.kind),
   rowDel: (el) => el.closest('.edit-row').remove(),
   wipe: () => {
