@@ -27,13 +27,25 @@ const pad = (n) => String(n).padStart(2, '0');
 const r2 = (n) => Math.round((+n || 0) * 100) / 100;
 const sum = (arr) => r2(arr.reduce((a, e) => a + (+e.amount || 0), 0));
 function today() { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
-const ymOf = (s) => String(s).slice(0, 7);
+// Pay day is the 29th, so a "month" runs from the 29th of the previous month
+// to the 28th: 2026-11-29 .. 2026-12-28 counts as December 2026.
+const CYCLE_DAY = 29;
+function ymOf(s) {
+  s = String(s);
+  const ym = s.slice(0, 7);
+  return +s.slice(8, 10) >= CYCLE_DAY ? addMonths(ym, 1) : ym;
+}
 function addMonths(ym, k) {
   let [y, m] = ym.split('-').map(Number);
   m += k;
   while (m > 12) { m -= 12; y++; }
   while (m < 1) { m += 12; y--; }
   return `${y}-${pad(m)}`;
+}
+// "11/29 – 12/28" for a budget month.
+function cycleRange(ym) {
+  const p = addMonths(ym, -1);
+  return `${+p.slice(5)}/${CYCLE_DAY} – ${+ym.slice(5)}/${CYCLE_DAY - 1}`;
 }
 function ymLabel(ym) { const [y, m] = ym.split('-'); return `${y}年${+m}月`; }
 function dLabel(d) { const [, m, day] = d.split('-'); return `${+m}/${+day}`; }
@@ -214,7 +226,7 @@ function entryRow(e, opts = {}) {
     <span class="amount">${money(e.amount)}</span></button></li>`;
 }
 function monthNav(which, ym) {
-  return `<div class="month-nav"><button data-action="month" data-which="${which}" data-step="-1" aria-label="上个月">‹</button><strong>${ymLabel(ym)}</strong><button data-action="month" data-which="${which}" data-step="1" aria-label="下个月">›</button></div>`;
+  return `<div class="month-nav"><button data-action="month" data-which="${which}" data-step="-1" aria-label="上个月">‹</button><strong>${ymLabel(ym)}<small class="muted" style="display:block;font-weight:400">${cycleRange(ym)}</small></strong><button data-action="month" data-which="${which}" data-step="1" aria-label="下个月">›</button></div>`;
 }
 
 const VIEWS = {};
@@ -266,7 +278,7 @@ VIEWS.daily = () => {
   }).join('');
   return `${setupBanner()}${exportBanner()}
   <section class="hero-card">
-    <div class="hero-top"><span>${+ym.slice(5)}月 日常开销还剩</span><span>今天 ${money(todaySpent)}</span></div>
+    <div class="hero-top"><span>${+ym.slice(5)}月 日常开销还剩 <small style="opacity:.75">${cycleRange(ym)}</small></span><span>今天 ${money(todaySpent)}</span></div>
     <div class="big ${left < 0 ? 'neg' : ''}">${money(left)}</div>
     <div class="bar ${left < 0 ? 'over' : ''}"><i style="width:${pct}%"></i></div>
     <div class="hero-sub"><span>已用 ${money(spent)}</span><span>预算 ${money(budget)}</span></div>
