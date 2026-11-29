@@ -5,15 +5,18 @@ const KEY = 'ledger.v1';
 const METHODS = [['cash', '现金'], ['debit', 'Debit Card'], ['tng', "Touch 'n Go"], ['cc', '信用卡']];
 const METHOD_NAME = Object.fromEntries(METHODS);
 const METHOD_SHORT = { cash: '现金', debit: 'Debit', tng: 'TNG', cc: '信用卡' };
-const TYPE_NAME = { daily: '日常', bill: '账单', reserve: '预留', ccpay: '还信用卡', debtpay: '还欠款', transfer: '转账' };
+const TYPE_NAME = { daily: '日常', bill: '账单', reserve: '预留', ccpay: '还信用卡', debtpay: '还欠款', transfer: '转账', income: '收入' };
+const INCOME_CATS = ['薪水', '花红', '其他收入'];
 // Types that are real spending. ccpay / debtpay / transfer only move money around.
 const SPEND_TYPES = new Set(['daily', 'bill', 'reserve']);
 const DEFAULT_SETTINGS = {
   income: 0,
   dailyCategories: ['外食', '饮料零食', '孩子', '日用品', '娱乐', '其他'],
-  bills: [],          // {key, name, amount, method, variable, toReserve}
+  bills: [],          // {key, name, amount, account, method, variable, toReserve}
   reserveItems: [],   // {name, month ('1'..'12' | '待定'), amount}
-  accounts: [         // {key, name, kind: 'asset' | 'liability', method?: linked payment method for auto-estimate}
+  salaryAccount: '',  // account key the salary lands in ('' = first bank account)
+  reserveAccount: '', // account key of the annual-reserve account ('' = name contains 预留)
+  accounts: [         // {key, name, kind: 'asset' | 'liability', method: 'debit' (bank) | 'cash' | 'tng'; liabilities are credit cards}
     { key: 'cash', name: '现金', kind: 'asset', method: 'cash' },
     { key: 'tng', name: "Touch 'n Go", kind: 'asset', method: 'tng' },
   ],
@@ -130,33 +133,86 @@ function latestBalance(acc, asOf) {
 }
 const accByKey = (k) => db.settings.accounts.find((a) => a.key === k);
 const accName = (k) => (accByKey(k) || {}).name || k;
-// Which payment method moves this account's balance (for auto-estimates).
-function linkedMethod(a) {
-  if (a.method !== undefined) return a.method || null;
-  if (a.key === 'cash') return 'cash';
-  if (a.key === 'tng') return 'tng';
-  if (a.kind === 'liability' && a === db.settings.accounts.find((x) => x.kind === 'liability')) return 'cc';
-  return null;
+// What kind of payment an account is: 'debit' (bank), 'cash', 'tng', or 'cc' (credit card = liability).
+function accMethod(a) {
+  if (!a) return '';
+  if (a.kind === 'liability') return 'cc';
+  if (a.method === 'cash' || a.method === 'tng') return a.method;
+  if (!a.method && (a.key === 'cash' || a.key === 'tng')) return a.key;
+  return 'debit';
 }
-// Latest snapshot, plus (for linked accounts) everything recorded after it.
+const assetAccs = () => db.settings.accounts.filter((a) => a.kind !== 'liability');
+const firstAccOf = (m) => db.settings.accounts.find((a) => accMethod(a) === m);
+const defaultBank = () => (firstAccOf('debit') || assetAccs()[0] || {}).key || '';
+const accForMethod = (m) => (!m || m === 'debit' ? defaultBank() : (firstAccOf(m) || {}).key || defaultBank());
+const salaryAcc = () => (accByKey(db.settings.salaryAccount) ? db.settings.salaryAccount : defaultBank());
+const reserveAcc = () => (accByKey(db.settings.reserveAccount) ? db.settings.reserveAccount : (db.settings.accounts.find((a) => /预留/.test(a.name)) || {}).key || '');
+const ccTarget = (e) => (e.to && accByKey(e.to) ? e.to : (firstAccOf('cc') || {}).key || '');
+const billAccount = (b) => (b && accByKey(b.account) ? b.account : accForMethod(b && b.method));
+// Which account an entry moved money out of (or into, for income).
+// Older entries only stored a payment method, so map that to an account.
+function entryAccount(e) {
+  if (e.account && accByKey(e.account)) return e.account;
+  if (e.type === 'transfer') return e.account || '';
+  if (e.type === 'income') return salaryAcc();
+  if (e.type === 'ccpay') return defaultBank();
+  return accForMethod(e.method);
+}
+function accShort(key) {
+  const a = accByKey(key);
+  if (!a) return '';
+  if (accMethod(a) === 'tng') return 'TNG';
+  return a.name.replace(/[（(].*?[)）]/g, '').trim() || a.name;
+}
+// How much this entry changes an account's balance. Credit-card balances are what you owe (positive).
+function entryDelta(e, key) {
+  const amt = +e.amount || 0;
+  if (e.type === 'transfer') return (e.to === key ? amt : 0) - (e.account === key ? amt : 0);
+  const src = entryAccount(e);
+  if (e.type === 'income') return src === key ? amt : 0;
+  if (e.type === 'ccpay') return (src === key ? -amt : 0) + (ccTarget(e) === key ? -amt : 0);
+  let d = 0;
+  if (src === key) d += accMethod(accByKey(key)) === 'cc' ? amt : -amt;
+  // the monthly "annual reserve" bill moves money into the reserve account
+  if (e.type === 'bill' && reserveKeys().has(e.category) && reserveAcc() === key) d += amt;
+  return d;
+}
+// Latest snapshot, plus everything recorded after it.
 function estimateBalance(a, asOf) {
   const snap = latestBalance(a.key, asOf);
   if (!snap) return null;
-  const m = linkedMethod(a);
   let v = snap.amount, n = 0;
-  if (m) {
-    const snapAt = snap.createdAt || snap.updatedAt || '';
-    for (const e of live()) {
-      if (asOf && e.date > asOf) continue;
-      if (!(e.date > snap.date || (e.date === snap.date && (e.createdAt || '') > snapAt))) continue;
-      let d = 0;
-      if (e.type === 'transfer') { if (e.to === a.key) d += e.amount; if (e.account === a.key) d -= e.amount; }
-      else if (e.type === 'ccpay') { if (a.kind === 'liability' && m === 'cc') d = -e.amount; }
-      else if (e.method === m) d = a.kind === 'liability' ? e.amount : -e.amount;
-      if (d) { v += d; n++; }
-    }
+  const snapAt = snap.createdAt || snap.updatedAt || '';
+  for (const e of live()) {
+    if (asOf && e.date > asOf) continue;
+    if (!(e.date > snap.date || (e.date === snap.date && (e.createdAt || '') > snapAt))) continue;
+    const d = entryDelta(e, a.key);
+    if (d) { v += d; n++; }
   }
   return { amount: r2(v), date: snap.date, n };
+}
+// After recording on an account that has no starting balance yet, ask for one (once per session).
+const askedStart = new Set();
+function maybeAskStart(keys) {
+  const key = [].concat(keys).find((k) => k && accByKey(k) && !askedStart.has(k) && !latestBalance(k));
+  if (!key) return;
+  askedStart.add(key);
+  const a = accByKey(key);
+  const owe = a.kind === 'liability';
+  setTimeout(() => openSheet({
+    title: `${a.name} 的起始余额`,
+    body: `<div class="muted small" style="margin-bottom:12px">这个户口还没有起点，所以余额还不会自动加减。打开${accMethod(a) === 'cash' ? '钱包数一数' : '银行 app'}，填<strong>现在</strong>的${owe ? '欠款（正数）' : '余额'}（刚才那笔已经算在里面了）。之后记账就会自动加减。</div>${amountField('')}`,
+    submit: '保存起始余额',
+    onSubmit: (fd) => {
+      const v = parseAmount(fd.get('amount'));
+      if (v == null) { toast('请输入金额'); return false; }
+      const t = nowIso();
+      db.balances.push({ id: uid(), date: today(), account: key, amount: v, createdAt: t, updatedAt: t });
+      save();
+      toast(`${a.name} 已设好，之后会自动加减`);
+      return true;
+    },
+  }), 350);
 }
 const debts = () => db.settings.debts || [];
 const debtPays = (key, asOf) => live().filter((e) => e.type === 'debtpay' && e.category === key && (!asOf || e.date <= asOf));
@@ -183,7 +239,7 @@ const thisMonth = () => ymOf(today());
 const ui = {
   tab: 'daily',
   cat: null,
-  method: db.meta.lastMethod || 'cash',
+  account: db.meta.lastAccount || '',
   billMonth: thisMonth(),
   sumMonth: thisMonth(),
 };
@@ -211,16 +267,23 @@ function exportBanner() {
   const msg = d === Infinity ? '资料还没备份过。' : `已经 ${Math.floor(d)} 天没备份了。`;
   return `<div class="banner ${d >= 14 ? 'warn' : 'info'}"><span>${msg}资料只存在这部手机里。</span><button data-action="export">导出</button></div>`;
 }
-function methodChips(name, current) {
-  return `<div class="chips" role="group">${METHODS.map(([k, v]) => `<button type="button" class="chip" data-chip="${name}" data-value="${k}" aria-pressed="${k === current}">${v}</button>`).join('')}</div>`;
+// Accounts in picker order: cash, TNG, banks, then credit cards.
+const PICK_ORDER = { cash: 0, tng: 1, debit: 2, cc: 3 };
+const pickAccs = (assetsOnly) => db.settings.accounts.filter((a) => !assetsOnly || a.kind !== 'liability')
+  .map((a, i) => ({ a, i })).sort((x, y) => PICK_ORDER[accMethod(x.a)] - PICK_ORDER[accMethod(y.a)] || x.i - y.i).map((x) => x.a);
+function accountSelect(name, current, assetsOnly) {
+  return `<select class="input" name="${name}">${pickAccs(assetsOnly).map((a) => `<option value="${esc(a.key)}" ${a.key === current ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`;
 }
-function methodSelect(name, current) {
-  return `<select class="input" name="${name}">${METHODS.map(([k, v]) => `<option value="${k}" ${k === current ? 'selected' : ''}>${v}</option>`).join('')}</select>`;
+function accountChips(current) {
+  const accs = pickAccs();
+  const cols = accs.length <= 4 ? accs.length : 3;
+  return `<div class="seg acc-seg" role="group" aria-label="从哪个户口付" style="grid-template-columns:repeat(${Math.max(1, cols)},minmax(0,1fr))">${accs.map((a) => `<button type="button" data-chip="acc" data-value="${esc(a.key)}" aria-pressed="${a.key === current}">${esc(accShort(a.key))}</button>`).join('')}</div>`;
 }
 function entryRow(e, opts = {}) {
   const title = opts.title || (e.type === 'bill' ? billName(e.category) : e.category || TYPE_NAME[e.type]);
   const sub = [dLabel(e.date), e.note].filter(Boolean).map(esc).join(' · ');
-  const badge = e.method ? `<span class="badge ${e.method === 'cc' ? 'cc' : ''}">${METHOD_SHORT[e.method]}</span>` : '';
+  const acc = entryAccount(e);
+  const badge = acc ? `<span class="badge ${accMethod(accByKey(acc)) === 'cc' ? 'cc' : ''}">${esc(accShort(acc))}</span>` : '';
   return `<li><button class="item" data-action="edit" data-id="${e.id}">
     <span class="main"><span class="t">${esc(title)}${badge}</span><span class="s">${sub}</span></span>
     <span class="amount">${money(e.amount)}</span></button></li>`;
@@ -256,7 +319,12 @@ VIEWS.daily = () => {
   const left = r2(budget - spent);
   const pct = budget > 0 ? Math.min(100, (spent / budget) * 100) : spent > 0 ? 100 : 0;
   const todaySpent = sum(list.filter((e) => e.date === today()));
-  const shown = [...list, ...live().filter((e) => e.type === 'transfer' && ymOf(e.date) === ym)].sort(byDateDesc);
+  const shown = [...list, ...live().filter((e) => (e.type === 'transfer' || e.type === 'income') && ymOf(e.date) === ym)].sort(byDateDesc);
+  const paidSalary = entriesIn('income', ym).some((e) => e.category === '薪水');
+  const sAcc = salaryAcc();
+  const payCard = !paidSalary && db.settings.income > 0 && sAcc
+    ? `<section class="card pay-card"><span class="cat-ic t2" aria-hidden="true">💰</span><span class="main"><strong>这个月的薪水进了吗？</strong><span class="muted small">${money(db.settings.income)} → ${esc(accName(sAcc))}，金额可以改</span></span><button class="btn small" data-action="income">记入</button></section>`
+    : '';
   const days = [];
   for (const e of shown) {
     const last = days[days.length - 1];
@@ -266,9 +334,13 @@ VIEWS.daily = () => {
     ? `<li><button class="item" data-action="edit" data-id="${e.id}"><span class="cat-ic t6" aria-hidden="true">⇄</span>
         <span class="main"><span class="t">${esc(e.note || '转账')}</span><span class="s">${esc(accName(e.account))} → ${esc(accName(e.to))}</span></span>
         <span class="amount muted">${money(e.amount)}<small>不算开销</small></span></button></li>`
+    : e.type === 'income'
+    ? `<li><button class="item" data-action="edit" data-id="${e.id}"><span class="cat-ic t2" aria-hidden="true">💰</span>
+        <span class="main"><span class="t">${esc(e.note || e.category)}</span><span class="s">${e.note ? esc(e.category) + ' · ' : ''}进 ${esc(accShort(entryAccount(e)))}</span></span>
+        <span class="amount down">+${money(e.amount)}<small>收入</small></span></button></li>`
     : `<li><button class="item" data-action="edit" data-id="${e.id}">
         ${catIcon(e.category)}
-        <span class="main"><span class="t">${esc(e.note || e.category)}</span><span class="s">${esc(e.note ? e.category : '')}${e.note ? ' · ' : ''}${METHOD_SHORT[e.method] || ''}</span></span>
+        <span class="main"><span class="t">${esc(e.note || e.category)}</span><span class="s">${esc(e.note ? e.category : '')}${e.note ? ' · ' : ''}${esc(accShort(entryAccount(e)))}</span></span>
         <span class="amount">${money(e.amount)}</span></button></li>`;
   const dayHtml = days.map((d) => {
     const spentDay = sum(d.items.filter((e) => e.type === 'daily'));
@@ -283,6 +355,7 @@ VIEWS.daily = () => {
     <div class="bar ${left < 0 ? 'over' : ''}"><i style="width:${pct}%"></i></div>
     <div class="hero-sub"><span>已用 ${money(spent)}</span><span>预算 ${money(budget)}</span></div>
   </section>
+  ${payCard}
   ${dayHtml || `<div class="empty-state"><div class="empty-ic">🧾</div><div>这个月还没有记录</div><div class="muted small">按右下角的 ＋ 记第一笔</div></div>`}
   <div class="fab-space"></div>`;
 };
@@ -290,22 +363,26 @@ VIEWS.daily = () => {
 // ---------- add / edit a daily entry (keypad sheet) ----------
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', 'del'];
 const keypadHtml = () => `<div class="keypad">${KEYS.map((k) => `<button type="button" data-action="key" data-key="${k}" ${k === 'del' ? 'aria-label="删除"' : ''}>${k === 'del' ? '⌫' : k}</button>`).join('')}</div>`;
-const amountHead = (amt) => `<input type="hidden" name="amount" value="${amt}"><div class="amt-display"><span>RM</span><b data-amt>${amt || '0'}</b></div>`;
-const modeSwitch = (mode) => `<div class="seg mode-seg" role="group" aria-label="类型"><button type="button" data-action="addMode" data-mode="expense" aria-pressed="${mode === 'expense'}">开销</button><button type="button" data-action="addMode" data-mode="transfer" aria-pressed="${mode === 'transfer'}">转账</button></div>`;
+// fresh = the amount is a suggestion: the first digit typed replaces it
+const amountHead = (amt, fresh) => `<input type="hidden" name="amount" value="${amt}" ${fresh ? 'data-fresh="1"' : ''}><div class="amt-display"><span>RM</span><b data-amt>${amt || '0'}</b></div>`;
+const MODES = [['expense', '开销'], ['transfer', '转账'], ['income', '收入']];
+const modeSwitch = (mode) => `<div class="seg mode-seg" role="group" aria-label="类型">${MODES.map(([k, v]) => `<button type="button" data-action="addMode" data-mode="${k}" aria-pressed="${mode === k}">${v}</button>`).join('')}</div>`;
 
 function openAdd(id, mode, keepAmount) {
   const e = id ? db.entries.find((x) => x.id === id) : null;
   if ((e && e.type === 'transfer') || (!e && mode === 'transfer')) return openTransfer(e, keepAmount);
+  if ((e && e.type === 'income') || (!e && mode === 'income')) return openIncome(e, keepAmount);
+  if (!db.settings.accounts.length) { toast('先去“设置”添加户口'); return; }
   const cats = [...new Set([...db.settings.dailyCategories, ...(e ? [e.category] : [])])];
   const cat = e ? e.category : (cats.includes(ui.cat) ? ui.cat : cats[0]);
-  const method = e ? e.method : ui.method;
+  const acc = e ? entryAccount(e) : (accByKey(ui.account) ? ui.account : accForMethod(db.meta.lastMethod || 'cash'));
   const amt = e ? String(e.amount) : (keepAmount || '');
   const keys = KEYS;
   openSheet({
     title: e ? '修改记录' : '记一笔',
     body: `${e ? '' : modeSwitch('expense')}${amountHead(amt)}
       <div class="cat-grid">${cats.map((c) => `<button type="button" class="cat-btn" data-chip="cat" data-value="${esc(c)}" aria-pressed="${c === cat}">${catIcon(c)}<span>${c.length > 3 ? esc(c.slice(0, Math.ceil(c.length / 2))) + '<br>' + esc(c.slice(Math.ceil(c.length / 2))) : esc(c)}</span></button>`).join('')}</div>
-      <div class="seg" role="group" aria-label="怎么付">${METHODS.map(([k]) => `<button type="button" data-chip="method" data-value="${k}" aria-pressed="${k === method}">${METHOD_SHORT[k]}</button>`).join('')}</div>
+      ${accountChips(acc)}
       <div class="note-row"><input class="input" name="note" value="${esc(e ? e.note : '')}" placeholder="备注，例如：麦当劳" enterkeyhint="done"><input class="input date-chip" type="date" name="date" value="${e ? e.date : today()}" max="${today()}" aria-label="日期"></div>
       <div class="keypad">${keys.map((k) => `<button type="button" data-action="key" data-key="${k}" ${k === 'del' ? 'aria-label="删除"' : ''}>${k === 'del' ? '⌫' : k}</button>`).join('')}</div>`,
     submit: e ? '保存' : '记下来',
@@ -316,10 +393,11 @@ function openAdd(id, mode, keepAmount) {
       if (!c) return false;
       const pick = (g) => (form.querySelector(`[data-chip="${g}"][aria-pressed="true"]`) || {}).dataset;
       const category = (pick('cat') || {}).value || cats[0];
-      const m = (pick('method') || {}).value || 'cash';
-      ui.cat = category; ui.method = m; db.meta.lastMethod = m;
-      upsertEntry(Object.assign(e ? { ...e } : { id: uid(), type: 'daily' }, { category, method: m }, c));
-      toast(e ? '已更新' : `已记 ${money(c.amount)} ${category}`);
+      const a = (pick('acc') || {}).value || acc;
+      ui.cat = category; ui.account = a; db.meta.lastAccount = a;
+      upsertEntry(Object.assign(e ? { ...e } : { id: uid(), type: 'daily' }, { category, account: a, method: accMethod(accByKey(a)) }, c));
+      toast(e ? '已更新' : `已记 ${money(c.amount)} ${category} · ${accShort(a)}`);
+      maybeAskStart(a);
       return true;
     },
     noAutofocus: true,
@@ -331,7 +409,7 @@ function openTransfer(e, keepAmount) {
   const assets = db.settings.accounts.filter((a) => a.kind !== 'liability');
   if (assets.length < 2) { toast('先在“设置”添加至少两个户口'); return; }
   const last = db.meta.lastTransfer || {};
-  const cashKey = (assets.find((a) => linkedMethod(a) === 'cash') || assets[1]).key;
+  const cashKey = (assets.find((a) => accMethod(a) === 'cash') || assets[1]).key;
   const from = e ? e.account : (accByKey(last.from) ? last.from : assets[0].key);
   let to = e ? e.to : (accByKey(last.to) ? last.to : cashKey);
   if (to === from) to = (assets.find((a) => a.key !== from) || {}).key;
@@ -355,6 +433,41 @@ function openTransfer(e, keepAmount) {
       db.meta.lastTransfer = { from: f, to: t };
       upsertEntry(Object.assign(e ? { ...e } : { id: uid(), type: 'transfer', method: '' }, { account: f, to: t, category: '转账' }, c));
       toast(e ? '已更新' : `已记转账 ${money(c.amount)}：${accName(f)} → ${accName(t)}`);
+      maybeAskStart([f, t]);
+      return true;
+    },
+    noAutofocus: true,
+  });
+  sheet.classList.add('keypad-sheet');
+}
+
+function openIncome(e, keepAmount) {
+  const assets = pickAccs(true);
+  if (!assets.length) { toast('先去“设置”添加户口'); return; }
+  const cat = e ? e.category : '薪水';
+  const cats = [...new Set([...INCOME_CATS, cat])];
+  const acc = e ? entryAccount(e) : salaryAcc();
+  const suggested = !e && !keepAmount && db.settings.income > 0;
+  const amt = e ? String(e.amount) : (keepAmount || (suggested ? String(db.settings.income) : ''));
+  openSheet({
+    title: e ? '修改收入' : '记一笔',
+    body: `${e ? '' : modeSwitch('income')}${amountHead(amt, suggested)}
+      <div class="seg" role="group" aria-label="收入种类" style="grid-template-columns:repeat(${cats.length},minmax(0,1fr))">${cats.map((c) => `<button type="button" data-chip="icat" data-value="${esc(c)}" aria-pressed="${c === cat}">${esc(c)}</button>`).join('')}</div>
+      <label class="field"><span>进哪个户口</span>${accountSelect('account', acc, true)}</label>
+      <div class="muted small xfer-hint">${suggested ? `已填每月薪水 ${money(db.settings.income)}，金额不一样就直接按数字改。` : '收入不算进日常开销，只会加到户口余额。'}</div>
+      <div class="note-row"><input class="input" name="note" value="${esc(e ? e.note : '')}" placeholder="备注，例如：12月薪水" enterkeyhint="done"><input class="input date-chip" type="date" name="date" value="${e ? e.date : today()}" max="${today()}" aria-label="日期"></div>
+      ${keypadHtml()}`,
+    submit: e ? '保存' : '记下来',
+    danger: e ? '删除' : null,
+    onDanger: () => { if (confirm('确定删除这笔收入？')) { deleteEntry(e.id); toast('已删除'); return true; } return false; },
+    onSubmit: (fd, form) => {
+      const c = readCommon(fd);
+      if (!c) return false;
+      const category = (form.querySelector('[data-chip="icat"][aria-pressed="true"]') || {}).dataset?.value || '薪水';
+      const a = fd.get('account');
+      upsertEntry(Object.assign(e ? { ...e } : { id: uid(), type: 'income' }, { category, account: a, method: '' }, c));
+      toast(e ? '已更新' : `已记 ${category} +${money(c.amount)} → ${accShort(a)}`);
+      maybeAskStart(a);
       return true;
     },
     noAutofocus: true,
@@ -364,6 +477,7 @@ function openTransfer(e, keepAmount) {
 function keyPress(k) {
   const form = sheet.querySelector('form');
   if (!form || !form.amount) return;
+  if (form.amount.dataset.fresh) { delete form.amount.dataset.fresh; if (k !== 'del') form.amount.value = ''; }
   let v = form.amount.value;
   if (k === 'del') v = v.slice(0, -1);
   else if (k === '.') { if (!v.includes('.')) v = (v || '0') + '.'; }
@@ -387,12 +501,13 @@ VIEWS.bills = () => {
     const right = e
       ? `${money(e.amount)}<small>${diff === 0 ? '已付' : diff > 0 ? `<span class="up">比预算多 ${money(diff)}</span>` : `<span class="down">比预算少 ${money(-diff)}</span>`}</small>`
       : `<span class="muted">${money(b.amount)}</span><small>未付</small>`;
-    const sub = e ? [dLabel(e.date), METHOD_SHORT[e.method], e.note].filter(Boolean).map(esc).join(' · ') : `预算 · ${METHOD_SHORT[b.method] || ''}${b.variable ? ' · 金额会变' : ''}`;
+    const sub = e ? [dLabel(e.date), accShort(entryAccount(e)), e.note].filter(Boolean).map(esc).join(' · ') : `预算 · ${esc(accShort(billAccount(b)))}${b.variable ? ' · 金额会变' : ''}`;
     return `<li><button class="item" data-action="bill" data-key="${esc(b.key)}"><span class="dot ${e ? 'on' : ''}"></span>
       <span class="main"><span class="t">${esc(b.name)}</span><span class="s">${sub}</span></span><span class="amount">${right}</span></button></li>`;
   };
-  const direct = bills.filter((b) => b.method !== 'cc');
-  const cc = bills.filter((b) => b.method === 'cc');
+  const isCcBill = (b) => accMethod(accByKey(billAccount(b))) === 'cc';
+  const direct = bills.filter((b) => !isCcBill(b));
+  const cc = bills.filter(isCcBill);
   const paid = entriesIn('bill', ym);
   const unpaidFixed = bills.filter((b) => !b.variable && !billEntry(b.key, ym));
   const pays = entriesIn('ccpay', ym).sort(byDateDesc);
@@ -475,10 +590,10 @@ VIEWS.accounts = () => {
   <button class="btn block" data-action="balances" style="margin-bottom:12px">更新余额</button>
   <section class="card"><h2>户口</h2><ul class="list">${accs.map((a) => {
     const b = estimateBalance(a);
-    const sub = !b ? (linkedMethod(a) ? '先更新一次余额，之后会自动估算' : '还没记录') : b.n ? `估计 · ${b.date} 之后有 ${b.n} 笔记录` : `更新于 ${b.date}`;
-    return `<li><div class="item"><span class="main"><span class="t">${esc(a.name)}${a.kind === 'liability' ? '<span class="badge cc">欠款</span>' : ''}${linkedMethod(a) ? '<span class="badge">自动</span>' : ''}</span><span class="s">${sub}</span></span><span class="amount">${b ? money(a.kind === 'liability' ? -b.amount : b.amount) : '—'}</span></div></li>`;
+    const sub = !b ? '还没填起始余额，按上面“更新余额”填一次' : b.n ? `${b.date} 起自动加减了 ${b.n} 笔` : `更新于 ${b.date}`;
+    return `<li><div class="item"><span class="main"><span class="t">${esc(a.name)}${a.kind === 'liability' ? '<span class="badge cc">欠款</span>' : ''}</span><span class="s">${sub}</span></span><span class="amount">${b ? money(a.kind === 'liability' ? -b.amount : b.amount) : '—'}</span></div></li>`;
   }).join('')}</ul>
-  <div class="muted small" style="margin-top:6px">标“自动”的户口会按记账和转账自动估算，偶尔对一下真实余额再更新就好。</div></section>
+  <div class="muted small" style="margin-top:6px">记开销、账单、转账、收入、还款时选的户口都会自动加减。偶尔跟银行 app 对一下，不一样就按“更新余额”。</div></section>
   <section class="card"><h2>欠款${ds.length ? `<small>还剩 ${money(left)} / ${money(orig)}</small>` : ''}</h2>
     ${ds.length ? `<ul class="list">${ds.map(debtRow).join('')}</ul><div class="muted small" style="margin-top:6px">点一笔欠款记录还款。还款不算开销。</div>` : '<div class="empty">没有欠款。可以在“设置”添加。</div>'}
   </section>
@@ -494,14 +609,16 @@ function openDebt(key) {
     title: `还 ${d.name}`,
     body: `<div class="kv small" style="margin-bottom:12px"><span>原本欠</span><span class="v">${money(d.amount)}</span><span>已还</span><span class="v">${money(r2(d.amount - l))}</span><span class="total">还剩</span><span class="v total">${money(l)}</span></div>
       ${pays.length ? `<ul class="list" style="margin-bottom:12px">${pays.map((e) => entryRow(e, { title: '还款' })).join('')}</ul>` : ''}
-      ${amountField('')}<label class="field"><span>怎么付</span>${methodSelect('method', 'debit')}</label>${commonFields({})}`,
+      ${amountField('')}<label class="field"><span>从哪个户口付</span>${accountSelect('account', defaultBank())}</label>${commonFields({})}`,
     submit: '记录还款',
     onSubmit: (fd) => {
       const c = readCommon(fd);
       if (!c) return false;
       if (c.amount > l && !confirm(`还款 ${money(c.amount)} 比剩下的 ${money(l)} 多，确定吗？`)) return false;
-      upsertEntry({ id: uid(), type: 'debtpay', category: key, method: fd.get('method'), ...c });
+      const a = fd.get('account');
+      upsertEntry({ id: uid(), type: 'debtpay', category: key, account: a, method: accMethod(accByKey(a)), ...c });
       toast(`已记录还 ${d.name} ${money(c.amount)}`);
+      maybeAskStart(a);
       return true;
     },
   });
@@ -509,7 +626,9 @@ function openDebt(key) {
 
 VIEWS.summary = () => {
   const ym = ui.sumMonth;
-  const income = db.settings.income;
+  // actual salary if recorded this month, otherwise the planned amount (bonus etc. is left out)
+  const salary = entriesIn('income', ym).filter((e) => e.category === '薪水');
+  const income = salary.length ? sum(salary) : db.settings.income;
   const daily = entriesIn('daily', ym);
   const bills = entriesIn('bill', ym);
   const res = entriesIn('reserve', ym);
@@ -575,7 +694,7 @@ VIEWS.summary = () => {
 
   return `${monthNav('sumMonth', ym)}
   <section class="hero-card">
-    <div class="hero-top"><span>${ymLabel(ym)} ${rest >= 0 ? '还剩' : '超支'}</span><span>收入 ${money(income)}</span></div>
+    <div class="hero-top"><span>${ymLabel(ym)} ${rest >= 0 ? '还剩' : '超支'}</span><span>${salary.length ? '薪水' : '收入（预计）'} ${money(income)}</span></div>
     <div class="big ${rest < 0 ? 'neg' : ''}">${money(Math.abs(rest))}</div>
     <div class="hero-sub"><span>已用 ${money(used)}（含存钱${debtT > 0 ? '、还债' : ''}）</span>${res.length ? `<span>预留户口用掉 ${money(sum(res))}</span>` : ''}</div>
   </section>
@@ -599,15 +718,16 @@ VIEWS.settings = () => {
   const billRow = (b, i) => `<div class="edit-row" data-row="bill" data-i="${i}">
       <input class="input" name="name" value="${esc(b.name)}" placeholder="项目">
       <input class="input" name="amount" value="${b.amount}" inputmode="decimal" placeholder="金额">
-      <select class="input" name="method">${METHODS.map(([k]) => `<option value="${k}" ${k === b.method ? 'selected' : ''}>${METHOD_SHORT[k]}</option>`).join('')}</select>
+      ${billAccSelect(billAccount(b))}
       <button type="button" class="x" data-action="rowDel" aria-label="删除">×</button>
       <div class="flags"><label><input type="checkbox" name="variable" ${b.variable ? 'checked' : ''}> 金额会变</label><label><input type="checkbox" name="toReserve" ${b.toReserve ? 'checked' : ''}> 转进预留户口</label></div>
     </div>`;
   const accRow = (a, i) => `<div class="edit-row acc" data-row="acc" data-i="${i}">
       <input class="input" name="name" value="${esc(a.name)}" placeholder="户口名字">
-      <select class="input" name="kind"><option value="asset" ${a.kind !== 'liability' ? 'selected' : ''}>资产</option><option value="liability" ${a.kind === 'liability' ? 'selected' : ''}>欠款</option></select>
+      <select class="input" name="kind"><option value="asset" ${a.kind !== 'liability' ? 'selected' : ''}>资产</option><option value="liability" ${a.kind === 'liability' ? 'selected' : ''}>信用卡</option></select>
       <button type="button" class="x" data-action="rowDel" aria-label="删除">×</button>
-      <div class="flags"><label>自动估算：<select name="method" class="mini-select">${linkOpts(linkedMethod(a))}</select></label></div></div>`;
+      <div class="flags"><label>类型：<select name="method" class="mini-select">${kindOpts(accMethod(a))}</select></label></div></div>`;
+  const keySel = (name, cur, none) => `<select class="input" name="${name}">${none ? `<option value="">${none}</option>` : ''}${s.accounts.filter((a) => a.kind !== 'liability').map((a) => `<option value="${esc(a.key)}" ${a.key === cur ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`;
   const debtRow = (d, i) => `<div class="edit-row debt" data-row="debt" data-i="${i}">
       <input class="input" name="name" value="${esc(d.name)}" placeholder="欠谁">
       <input class="input" name="amount" value="${d.amount}" inputmode="decimal" placeholder="金额">
@@ -634,7 +754,12 @@ VIEWS.settings = () => {
       <button type="button" class="btn ghost small" data-action="rowAdd" data-kind="bill">＋ 添加账单</button></section>
     <section class="card"><h2>日常分类</h2><input class="input" name="cats" value="${esc(s.dailyCategories.join('，'))}"><div class="muted small" style="margin-top:6px">用逗号分开</div></section>
     <section class="card"><h2>户口</h2><div data-list="acc">${s.accounts.map(accRow).join('')}</div>
-      <button type="button" class="btn ghost small" data-action="rowAdd" data-kind="acc">＋ 添加户口</button></section>
+      <button type="button" class="btn ghost small" data-action="rowAdd" data-kind="acc">＋ 添加户口</button>
+      <div class="two" style="margin-top:12px">
+        <label class="field"><span>薪水进哪个户口</span>${keySel('salaryAccount', salaryAcc())}</label>
+        <label class="field"><span>年度预留户口</span>${keySel('reserveAccount', reserveAcc(), '没有')}</label>
+      </div>
+      <div class="muted small">新加的户口要先按“保存设置”，才能在账单里选。</div></section>
     <section class="card"><h2>欠款<small>原本欠多少、目标还清月份</small></h2><div data-list="debt">${debts().map(debtRow).join('')}</div>
       <button type="button" class="btn ghost small" data-action="rowAdd" data-kind="debt">＋ 添加欠款</button></section>
     <section class="card"><h2>年度预留项目</h2><div data-list="res">${s.reserveItems.map(resRow).join('')}</div>
@@ -645,14 +770,18 @@ VIEWS.settings = () => {
   <div class="muted small" style="text-align:center">家庭记账 · 资料只存在这部手机</div>`;
 };
 VIEWS._rowTemplates = {
-  bill: () => ({ key: '', name: '', amount: 0, method: 'debit', variable: false, toReserve: false }),
-  acc: () => ({ key: '', name: '', kind: 'asset' }),
+  bill: () => ({ key: '', name: '', amount: 0, account: defaultBank(), method: 'debit', variable: false, toReserve: false }),
+  acc: () => ({ key: '', name: '', kind: 'asset', method: 'debit' }),
   res: () => ({ name: '', month: '待定', amount: 0 }),
   debt: () => ({ key: '', name: '', amount: 0, due: '' }),
 };
-function linkOpts(cur) {
-  return [['', '不估算'], ['cash', '现金'], ['tng', 'TNG'], ['cc', '信用卡'], ['debit', 'Debit']]
-    .map(([k, v]) => `<option value="${k}" ${(cur || '') === k ? 'selected' : ''}>${v}</option>`).join('');
+// For assets: bank / cash / TNG (decides the 付款方式 column in the summary). Credit cards ignore it.
+function kindOpts(cur) {
+  return [['debit', '银行'], ['cash', '现金'], ['tng', 'TNG']]
+    .map(([k, v]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${v}</option>`).join('');
+}
+function billAccSelect(cur) {
+  return `<select class="input" name="account">${pickAccs().map((a) => `<option value="${esc(a.key)}" ${a.key === cur ? 'selected' : ''}>${esc(accShort(a.key))}</option>`).join('')}</select>`;
 }
 
 // ---------- sheet (bottom dialog) ----------
@@ -712,7 +841,9 @@ function editEntry(id) {
   const title = e.type === 'bill' ? `${billName(e.category)} · ${ymLabel(e.month)}` : `修改${TYPE_NAME[e.type]}记录`;
   openSheet({
     title,
-    body: amountField(e.amount) + catField + (e.type === 'ccpay' ? '' : `<label class="field"><span>怎么付</span>${methodSelect('method', e.method)}</label>`) + commonFields(e),
+    body: amountField(e.amount) + catField +
+      `<label class="field"><span>${e.type === 'ccpay' ? '从哪个户口还' : '从哪个户口付'}</span>${accountSelect('account', entryAccount(e), e.type === 'ccpay')}</label>` +
+      (e.type === 'ccpay' ? ccTargetField(ccTarget(e)) : '') + commonFields(e),
     danger: '删除',
     onDanger: () => { if (confirm('确定删除这笔记录？')) { deleteEntry(id); toast('已删除'); return true; } return false; },
     onSubmit: (fd) => {
@@ -720,7 +851,8 @@ function editEntry(id) {
       if (!c) return false;
       const n = Object.assign({}, e, c);
       if (fd.has('category')) n.category = fd.get('category');
-      if (fd.has('method')) n.method = fd.get('method');
+      if (fd.has('account')) { n.account = fd.get('account'); n.method = e.type === 'ccpay' ? '' : accMethod(accByKey(n.account)); }
+      if (fd.has('to')) n.to = fd.get('to');
       upsertEntry(n);
       toast('已更新');
       return true;
@@ -737,13 +869,15 @@ function openBill(key) {
   openSheet({
     title: `${b.name} · ${ymLabel(ym)}`,
     body: amountField(b.amount) + `<div class="muted small" style="margin:-6px 0 12px">预算 ${money(b.amount)}${b.variable ? '，这项金额会变，请填实际金额' : ''}</div>` +
-      `<label class="field"><span>怎么付</span>${methodSelect('method', b.method)}</label>` + commonFields({}),
+      `<label class="field"><span>从哪个户口付</span>${accountSelect('account', billAccount(b))}</label>` + commonFields({}),
     submit: '记为已付',
     onSubmit: (fd) => {
       const c = readCommon(fd);
       if (!c) return false;
-      upsertEntry({ id: uid(), type: 'bill', month: ym, category: key, method: fd.get('method'), ...c });
+      const a = fd.get('account');
+      upsertEntry({ id: uid(), type: 'bill', month: ym, category: key, account: a, method: accMethod(accByKey(a)), ...c });
       toast(`${b.name} 已付 ${money(c.amount)}`);
+      maybeAskStart(b.toReserve ? [a, reserveAcc()] : a);
       return true;
     },
   });
@@ -755,20 +889,37 @@ function payFixed() {
   if (!list.length) return;
   if (!confirm(`把这些按预算记为已付？\n\n${list.map((b) => `${b.name}  ${money(b.amount)}`).join('\n')}`)) return;
   const date = ym === thisMonth() ? today() : `${ym}-01`;
-  for (const b of list) upsertEntry({ id: uid(), type: 'bill', month: ym, category: b.key, method: b.method, amount: r2(b.amount), date, note: '' });
+  const used = new Set();
+  for (const b of list) {
+    const a = billAccount(b);
+    used.add(a);
+    upsertEntry({ id: uid(), type: 'bill', month: ym, category: b.key, account: a, method: accMethod(accByKey(a)), amount: r2(b.amount), date, note: '' });
+  }
   toast(`已记 ${list.length} 项`);
   render(true);
+  maybeAskStart([...used]);
 }
 
+// Only shown when there's more than one credit card.
+function ccTargetField(cur) {
+  const cards = db.settings.accounts.filter((a) => a.kind === 'liability');
+  if (cards.length < 2) return '';
+  return `<label class="field"><span>还哪张卡</span><select class="input" name="to">${cards.map((a) => `<option value="${esc(a.key)}" ${a.key === cur ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>`;
+}
 function ccPay() {
   openSheet({
     title: '记录还信用卡',
-    body: amountField('') + `<div class="muted small" style="margin:-6px 0 12px">填信用卡账单的金额。这笔不算开销。</div>` + commonFields({ date: ui.billMonth === thisMonth() ? today() : `${ui.billMonth}-01` }),
+    body: amountField('') + `<div class="muted small" style="margin:-6px 0 12px">填信用卡账单的金额。这笔不算开销：户口少了，信用卡欠款也少了。</div>` +
+      `<label class="field"><span>从哪个户口还</span>${accountSelect('account', defaultBank(), true)}</label>` + ccTargetField(ccTarget({})) +
+      commonFields({ date: ui.billMonth === thisMonth() ? today() : `${ui.billMonth}-01` }),
     onSubmit: (fd) => {
       const c = readCommon(fd);
       if (!c) return false;
-      upsertEntry({ id: uid(), type: 'ccpay', category: '还信用卡', method: '', ...c });
+      const a = fd.get('account');
+      const to = fd.get('to') || ccTarget({});
+      upsertEntry({ id: uid(), type: 'ccpay', category: '还信用卡', account: a, to, method: '', ...c });
       toast('已记录还款');
+      maybeAskStart([a, to]);
       return true;
     },
   });
@@ -780,12 +931,14 @@ function reserveAdd() {
   openSheet({
     title: '记一笔预留开销',
     body: `<label class="field"><span>项目</span><select class="input" name="category" data-fill-amount>${names.map((n) => `<option>${esc(n)}</option>`).join('')}</select></label>` +
-      amountField(items[0] ? items[0].amount : '') + `<label class="field"><span>怎么付</span>${methodSelect('method', 'debit')}</label>` + commonFields({}),
+      amountField(items[0] ? items[0].amount : '') + `<label class="field"><span>从哪个户口付</span>${accountSelect('account', reserveAcc() || defaultBank())}</label>` + commonFields({}),
     onSubmit: (fd) => {
       const c = readCommon(fd);
       if (!c) return false;
-      upsertEntry({ id: uid(), type: 'reserve', category: fd.get('category'), method: fd.get('method'), ...c });
+      const a = fd.get('account');
+      upsertEntry({ id: uid(), type: 'reserve', category: fd.get('category'), account: a, method: accMethod(accByKey(a)), ...c });
       toast('已记录');
+      maybeAskStart(a);
       return true;
     },
   });
@@ -837,7 +990,7 @@ function saveSettings(form) {
     if (!name) return;
     const old = s.bills[+row.dataset.i];
     const key = old && old.key && !billKeys.has(old.key) ? (billKeys.add(old.key), old.key) : slug(name, billKeys);
-    bills.push({ key, name, amount: parseAmount(row.querySelector('[name="amount"]').value) || 0, method: row.querySelector('[name="method"]').value, variable: row.querySelector('[name="variable"]').checked, toReserve: row.querySelector('[name="toReserve"]').checked });
+    bills.push({ key, name, amount: parseAmount(row.querySelector('[name="amount"]').value) || 0, account: row.querySelector('[name="account"]').value, variable: row.querySelector('[name="variable"]').checked, toReserve: row.querySelector('[name="toReserve"]').checked });
   });
   form.querySelectorAll('[data-row="acc"]').forEach((row) => {
     const name = row.querySelector('[name="name"]').value.trim();
@@ -860,8 +1013,12 @@ function saveSettings(form) {
     if (!name) return;
     reserveItems.push({ name, month: row.querySelector('[name="month"]').value, amount: parseAmount(row.querySelector('[name="amount"]').value) || 0 });
   });
+  // keep each bill's payment method in step with its account (used by the summary)
+  for (const b of bills) b.method = accMethod(accounts.find((a) => a.key === b.account)) || 'debit';
   const cats = form.querySelector('[name="cats"]').value.split(/[,，、]/).map((x) => x.trim()).filter(Boolean);
-  Object.assign(s, { income: income || 0, bills, accounts, reserveItems, debts: debtList, dailyCategories: cats.length ? cats : DEFAULT_SETTINGS.dailyCategories });
+  const salaryAccount = form.querySelector('[name="salaryAccount"]').value;
+  const reserveAccount = form.querySelector('[name="reserveAccount"]').value;
+  Object.assign(s, { income: income || 0, bills, accounts, reserveItems, debts: debtList, salaryAccount, reserveAccount, dailyCategories: cats.length ? cats : DEFAULT_SETTINGS.dailyCategories });
   save();
   toast('设置已保存');
   render(true);
@@ -876,8 +1033,8 @@ function addRow(kind) {
 }
 function rowHtml(kind, r, i) {
   // mirror of the row builders in VIEWS.settings
-  if (kind === 'bill') return `<div class="edit-row" data-row="bill" data-i="${i}"><input class="input" name="name" placeholder="项目"><input class="input" name="amount" inputmode="decimal" placeholder="金额"><select class="input" name="method">${METHODS.map(([k]) => `<option value="${k}" ${k === r.method ? 'selected' : ''}>${METHOD_SHORT[k]}</option>`).join('')}</select><button type="button" class="x" data-action="rowDel" aria-label="删除">×</button><div class="flags"><label><input type="checkbox" name="variable"> 金额会变</label><label><input type="checkbox" name="toReserve"> 转进预留户口</label></div></div>`;
-  if (kind === 'acc') return `<div class="edit-row acc" data-row="acc" data-i="${i}"><input class="input" name="name" placeholder="户口名字"><select class="input" name="kind"><option value="asset">资产</option><option value="liability">欠款</option></select><button type="button" class="x" data-action="rowDel" aria-label="删除">×</button><div class="flags"><label>自动估算：<select name="method" class="mini-select">${linkOpts('')}</select></label></div></div>`;
+  if (kind === 'bill') return `<div class="edit-row" data-row="bill" data-i="${i}"><input class="input" name="name" placeholder="项目"><input class="input" name="amount" inputmode="decimal" placeholder="金额">${billAccSelect(r.account)}<button type="button" class="x" data-action="rowDel" aria-label="删除">×</button><div class="flags"><label><input type="checkbox" name="variable"> 金额会变</label><label><input type="checkbox" name="toReserve"> 转进预留户口</label></div></div>`;
+  if (kind === 'acc') return `<div class="edit-row acc" data-row="acc" data-i="${i}"><input class="input" name="name" placeholder="户口名字"><select class="input" name="kind"><option value="asset">资产</option><option value="liability">信用卡</option></select><button type="button" class="x" data-action="rowDel" aria-label="删除">×</button><div class="flags"><label>类型：<select name="method" class="mini-select">${kindOpts('debit')}</select></label></div></div>`;
   if (kind === 'debt') return `<div class="edit-row debt" data-row="debt" data-i="${i}"><input class="input" name="name" placeholder="欠谁"><input class="input" name="amount" inputmode="decimal" placeholder="金额"><input class="input" name="due" type="month" aria-label="目标日期"><button type="button" class="x" data-action="rowDel" aria-label="删除">×</button></div>`;
   return `<div class="edit-row res" data-row="res" data-i="${i}"><input class="input" name="name" placeholder="项目"><select class="input" name="month">${['待定', ...Array.from({ length: 12 }, (_, k) => String(k + 1))].map((m) => `<option value="${m}">${m === '待定' ? '待定' : m + '月'}</option>`).join('')}</select><input class="input" name="amount" inputmode="decimal" placeholder="金额"><button type="button" class="x" data-action="rowDel" aria-label="删除">×</button></div>`;
 }
@@ -924,7 +1081,7 @@ function mergeCsv(text) {
     const isEntry = r.record === 'entry';
     const list = isEntry ? db.entries : db.balances;
     const obj = isEntry
-      ? { id: r.id, type: r.type, date: r.date, category: r.category, amount: r2(r.amount), method: r.method, note: r.note, createdAt: r.created_at, updatedAt: r.updated_at, ...(r.type === 'bill' ? { month: r.month } : {}), ...(r.type === 'transfer' ? { account: r.account, to: r.to_account } : {}) }
+      ? { id: r.id, type: r.type, date: r.date, category: r.category, amount: r2(r.amount), method: r.method, note: r.note, createdAt: r.created_at, updatedAt: r.updated_at, ...(r.type === 'bill' ? { month: r.month } : {}), ...(r.account ? { account: r.account } : {}), ...(r.to_account ? { to: r.to_account } : {}) }
       : { id: r.id, date: r.date, account: r.account, amount: r2(r.amount), createdAt: r.created_at, updatedAt: r.updated_at };
     if (r.deleted === '1') obj.deleted = true;
     const i = list.findIndex((x) => x.id === r.id);
@@ -1005,8 +1162,9 @@ function toast(msg) {
 // ---------- events ----------
 const ACTIONS = {
   tab: (el) => { ui.tab = el.dataset.tab; render(); },
-  edit: (el) => { const e = db.entries.find((x) => x.id === el.dataset.id); if (e && (e.type === 'daily' || e.type === 'transfer')) openAdd(e.id); else editEntry(el.dataset.id); },
+  edit: (el) => { const e = db.entries.find((x) => x.id === el.dataset.id); if (e && (e.type === 'daily' || e.type === 'transfer' || e.type === 'income')) openAdd(e.id); else editEntry(el.dataset.id); },
   add: () => openAdd(),
+  income: () => openAdd(null, 'income'),
   addMode: (el) => { const f = sheet.querySelector('form'); openAdd(null, el.dataset.mode, f && f.amount ? f.amount.value : ''); },
   debt: (el) => openDebt(el.dataset.key),
   key: (el) => keyPress(el.dataset.key),
@@ -1034,7 +1192,7 @@ document.addEventListener('click', (ev) => {
     const group = chip.dataset.chip;
     chip.parentElement.querySelectorAll(`[data-chip="${group}"]`).forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
     if (group === 'cat') ui.cat = chip.dataset.value;
-    if (group === 'method') { ui.method = chip.dataset.value; db.meta.lastMethod = ui.method; }
+    if (group === 'acc') ui.account = chip.dataset.value;
     return;
   }
   const el = ev.target.closest('[data-action]');
@@ -1047,14 +1205,7 @@ document.addEventListener('submit', (ev) => {
   const kind = form.dataset.form;
   if (!kind) return;
   ev.preventDefault();
-  if (kind === 'daily') {
-    const fd = new FormData(form);
-    const c = readCommon(fd);
-    if (!c) return;
-    upsertEntry({ id: uid(), type: 'daily', category: ui.cat, method: ui.method, ...c });
-    toast(`已记 ${money(c.amount)} ${ui.cat}`);
-    render();
-  } else if (kind === 'settings') {
+  if (kind === 'settings') {
     saveSettings(form);
   } else if (kind === 'sheet') {
     const ok = sheetHandlers.onSubmit ? sheetHandlers.onSubmit(new FormData(form), form) : true;
