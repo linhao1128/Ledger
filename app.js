@@ -11,7 +11,7 @@ const INCOME_CATS = ['薪水', '花红', '其他收入'];
 const SPEND_TYPES = new Set(['daily', 'bill', 'reserve']);
 const DEFAULT_SETTINGS = {
   income: 0,
-  dailyCategories: ['外食', '饮料零食', '孩子', '日用品', '娱乐', '其他'],
+  dailyCategories: ['外食', '饮料零食', '买菜杂货', '车子交通', '孩子', '日用品', '个人护理', '娱乐', '其他'],
   bills: [],          // {key, name, amount, account, method, variable, toReserve}
   reserveItems: [],   // {name, month ('1'..'12' | '待定'), amount}
   salaryAccount: '',  // account key the salary lands in ('' = first bank account)
@@ -96,6 +96,58 @@ function save() {
     db.meta.persistAsked = true;
     navigator.storage.persist().then((ok) => { db.meta.persisted = ok; localStorage.setItem(KEY, JSON.stringify(db)); });
   }
+}
+
+// ---------- one-time cleanup (Dec 2026) ----------
+// Removes entries that were recorded twice (once as a bill, once as a daily expense),
+// moves some entries to the new categories, and fixes one bill's account.
+// Every fix checks the record is still in its old state, so it is safe to run again
+// (e.g. after restoring an old backup CSV).
+const CLEANUP_2612 = {
+  duplicates: [
+    'd85facf6-9639-4419-877b-7de877f427ef',
+    '803d0c85-9da1-4429-a282-f6ac1633a3cd',
+    'de8cb69f-1a91-4cb0-bdc9-08b28d5a6838',
+    '2d59cd42-e038-4fa2-b541-ea60010d5ef7',
+    '5ad2dd93-4cf7-4015-91e3-7f6a74d5d0d1',
+  ],
+  recat: {
+    '4ea56270-c600-4eac-b200-ea14dee1c70c': ['外食', '买菜杂货'],
+    '62362fa6-db5a-47fe-b6f3-15a660a96f1e': ['其他', '买菜杂货'],
+    'c001905b-6cad-4e74-b7d4-2aa405f10582': ['其他', '车子交通'],
+    '2572bd81-e135-4939-a12e-1780fca89197': ['其他', '车子交通'],
+    'ce31cc28-d005-4b64-8f7a-fa3d87fe092c': ['其他', '车子交通'],
+    '9a5ddec1-7b72-4933-9071-aa371508ed19': ['其他', '车子交通'],
+    '63c2b344-42af-4b68-bf5f-655d7fa968b6': ['其他', '个人护理'],
+    '58017898-3220-4c2f-bf00-88ac3203c6a7': ['外食', '饮料零食'],
+    'e0eaab70-4f05-4acd-a843-8f6af99d766b': ['外食', '饮料零食'],
+    '23a995bf-d078-4367-a6d4-a9d9e8dc466e': ['外食', '饮料零食'],
+  },
+  // bill entries paid from the salary account although the bill is set to another account
+  billAccount: ['93b41733-2e2f-4472-b7f4-800417cc27a3'],
+};
+const OLD_DEFAULT_CATS = ['外食', '饮料零食', '孩子', '日用品', '娱乐', '其他'];
+function cleanupSettings() {
+  const s = db.settings;
+  if (s.dailyCategories.join() === OLD_DEFAULT_CATS.join()) s.dailyCategories = [...DEFAULT_SETTINGS.dailyCategories];
+}
+function runCleanup() {
+  let n = 0;
+  const t = nowIso();
+  const touch = (x) => { x.updatedAt = t; n++; };
+  for (const e of db.entries) {
+    if (CLEANUP_2612.duplicates.includes(e.id) && !e.deleted && e.type === 'daily') { e.deleted = true; touch(e); }
+    const rc = CLEANUP_2612.recat[e.id];
+    if (rc && e.category === rc[0]) { e.category = rc[1]; touch(e); }
+    if (CLEANUP_2612.billAccount.includes(e.id) && e.type === 'bill') {
+      const b = billByKey(e.category);
+      const to = b && b.account && accByKey(b.account) ? b.account : '';
+      if (to && e.account === salaryAcc() && to !== e.account) { e.account = to; e.method = accMethod(accByKey(to)); touch(e); }
+    }
+  }
+  if (!db.meta.cleanup2612) { cleanupSettings(); db.meta.cleanup2612 = true; n++; }
+  if (n) save();
+  return n;
 }
 
 // ---------- queries ----------
@@ -294,7 +346,7 @@ function monthNav(which, ym) {
 
 const VIEWS = {};
 
-const CAT_ICON = { '外食': '🍜', '饮料零食': '🧋', '孩子': '🧒', '日用品': '🧴', '娱乐': '🎬', '其他': '📦' };
+const CAT_ICON = { '外食': '🍜', '饮料零食': '🧋', '买菜杂货': '🥬', '车子交通': '🚗', '孩子': '🧒', '日用品': '🧴', '个人护理': '💇', '娱乐': '🎬', '其他': '📦' };
 const CAT_TINTS = ['t1', 't2', 't3', 't4', 't5', 't6'];
 function catIcon(c) {
   const i = Math.max(0, db.settings.dailyCategories.indexOf(c));
@@ -395,6 +447,7 @@ function openAdd(id, mode, keepAmount) {
       const category = (pick('cat') || {}).value || cats[0];
       const a = (pick('acc') || {}).value || acc;
       ui.cat = category; ui.account = a; db.meta.lastAccount = a;
+      if (!e && guardDuplicate(c, a)) return true;
       upsertEntry(Object.assign(e ? { ...e } : { id: uid(), type: 'daily' }, { category, account: a, method: accMethod(accByKey(a)) }, c));
       toast(e ? '已更新' : `已记 ${money(c.amount)} ${category} · ${accShort(a)}`);
       maybeAskStart(a);
@@ -403,6 +456,50 @@ function openAdd(id, mode, keepAmount) {
     noAutofocus: true,
   });
   sheet.classList.add('keypad-sheet');
+}
+
+// A daily expense that looks like a bill or a card payment is usually a double entry.
+// Returns false to record it as daily as usual, or a truthy value when it was handled here.
+const CC_NOTE = /信用卡|还卡|credit\s*card|\buob\b/i;
+const normNote = (s) => String(s || '').replace(/\s+/g, '').toLowerCase();
+function billFromNote(note) {
+  const n = normNote(note);
+  if (!n) return null;
+  let best = null, len = 0;
+  for (const b of db.settings.bills) {
+    for (const w of [b.key, b.name.replace(/[（(].*?[)）]/g, '')]) {
+      const k = normNote(w);
+      if (k && n.includes(k) && k.length > len) { best = b; len = k.length; }
+    }
+  }
+  return best;
+}
+function guardDuplicate(c, a) {
+  const ym = ymOf(c.date);
+  if (CC_NOTE.test(c.note) && firstAccOf('cc')) {
+    if (!confirm(`还信用卡不算开销，应该记成“信用卡还款”，不然会算两次。\n\n确定 = 记成信用卡还款（从 ${accShort(a)} 还）\n取消 = 仍然记成日常开销`)) return false;
+    const to = ccTarget({});
+    upsertEntry({ id: uid(), type: 'ccpay', category: '还信用卡', account: a, to, method: '', ...c });
+    toast(`已记信用卡还款 ${money(c.amount)}`);
+    return 'ccpay';
+  }
+  let b = billFromNote(c.note);
+  // no name in the note: a big amount equal to a bill already paid this month is also suspicious
+  if (!b && c.amount >= 50) {
+    const same = entriesIn('bill', ym).find((x) => Math.abs(x.amount - c.amount) < 0.01);
+    if (same) b = billByKey(same.category) || { key: same.category, name: same.category };
+  }
+  if (!b) return false;
+  const paid = billEntry(b.key, ym);
+  if (paid) {
+    if (confirm(`「${b.name}」${ymLabel(ym)} 已经在账单页记过了（${money(paid.amount)}）。\n这笔很可能是重复的。\n\n确定 = 不记这笔\n取消 = 仍然记成日常开销`)) { toast('没有记，避免重复'); return 'skipped'; }
+    return false;
+  }
+  if (!billByKey(b.key)) return false;
+  if (!confirm(`这笔像是每月账单「${b.name}」。\n账单要在账单页记，不然会算两次。\n\n确定 = 记到账单页（${ymLabel(ym)} 已付 ${money(c.amount)}）\n取消 = 仍然记成日常开销`)) return false;
+  upsertEntry({ id: uid(), type: 'bill', month: ym, category: b.key, account: a, method: accMethod(accByKey(a)), ...c });
+  toast(`${b.name} 已付 ${money(c.amount)}`);
+  return 'bill';
 }
 
 function openTransfer(e, keepAmount) {
@@ -869,6 +966,8 @@ function openBill(key) {
   openSheet({
     title: `${b.name} · ${ymLabel(ym)}`,
     body: amountField(b.amount) + `<div class="muted small" style="margin:-6px 0 12px">预算 ${money(b.amount)}${b.variable ? '，这项金额会变，请填实际金额' : ''}</div>` +
+      (billAccount(b) !== salaryAcc() && accMethod(accByKey(billAccount(b))) === 'debit'
+        ? `<div class="muted small" style="margin:-6px 0 12px">这项从 ${esc(accShort(billAccount(b)))} 扣。记得先用“转账”把钱从 ${esc(accShort(salaryAcc()))} 转过去（转账不算开销）。</div>` : '') +
       `<label class="field"><span>从哪个户口付</span>${accountSelect('account', billAccount(b))}</label>` + commonFields({}),
     submit: '记为已付',
     onSubmit: (fd) => {
@@ -1020,6 +1119,7 @@ function saveSettings(form) {
   const reserveAccount = form.querySelector('[name="reserveAccount"]').value;
   Object.assign(s, { income: income || 0, bills, accounts, reserveItems, debts: debtList, salaryAccount, reserveAccount, dailyCategories: cats.length ? cats : DEFAULT_SETTINGS.dailyCategories });
   save();
+  runCleanup();
   toast('设置已保存');
   render(true);
 }
@@ -1121,6 +1221,7 @@ function applySettingsText(text) {
   if (!Array.isArray(s.bills)) throw new Error('这不是设置文件（找不到账单项目）');
   if (!confirm(`用这个设置替换现在的？（记录不会被删除）\n\n收入 ${money(s.income || 0)}，${s.bills.length} 项账单，${(s.accounts || []).length} 个户口`)) return false;
   db.settings = normalize({ settings: s }).settings;
+  cleanupSettings();
   save(); toast('设置已导入'); render();
   return true;
 }
@@ -1146,6 +1247,7 @@ async function handleImport(input) {
       applySettingsText(text);
     } else {
       const r = mergeCsv(text);
+      runCleanup();
       toast(`新增 ${r.added} 笔，更新 ${r.updated} 笔`); render();
     }
   } catch (e) { console.error(e); alert('导入失败：' + e.message); }
@@ -1223,6 +1325,7 @@ document.addEventListener('change', (ev) => {
 });
 
 // ---------- boot ----------
+runCleanup();
 render();
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('sw.js').catch((e) => console.warn('sw', e));
