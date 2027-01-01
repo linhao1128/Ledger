@@ -330,7 +330,45 @@ dialog#sheet::backdrop { background: rgb(0 0 0 / 0.4); }
   .btn:hover { opacity: 0.92; }
 }
 .mode-seg { grid-template-columns: repeat(3, 1fr); }
-.acc-seg button { padding: 8px 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pay-card { display: flex; align-items: center; gap: 12px; }
 .pay-card .main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .pay-card .btn { flex: none; }
+
+/* v8: past months, search, quick picks */
+.top h1 { flex: 1; }
+.month-nav button:disabled { opacity: 0.3; }
+.bal-strip {
+  width: 100%; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px;
+  background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow); padding: 10px 6px; margin-bottom: 12px;
+}
+.bal-strip span { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.bal-strip small { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.bal-strip b { font-variant-numeric: tabular-nums; }
+.bal-strip:active { background: var(--line); }
+@media (prefers-color-scheme: dark) { .bal-strip { border: 1px solid var(--line); } }
+.often, .acc-row { display: flex; gap: 6px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; margin: 0 -16px 10px; padding: 0 16px; }
+.often::-webkit-scrollbar, .acc-row::-webkit-scrollbar { display: none; }
+.often .chip, .acc-row .chip { flex: none; padding: 6px 12px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-tags { margin: 10px 0 0; }
+#results { margin-top: 12px; }
+button.cbar { width: 100%; text-align: left; }
+button.cbar:active { opacity: 0.6; }
+.often .chip { border-style: dashed; }
+.keypad-sheet .often + .cat-grid { margin-bottom: 8px; }
+dialog#sheet.keypad-sheet, .keypad-sheet .sheet-body { max-height: 97dvh; }
+.keypad-sheet .sheet-head { margin-bottom: 6px; }
+.keypad-sheet .icon-btn { height: 32px; }
+.keypad-sheet .amt-display { margin: 0 0 6px; }
+.keypad-sheet .amt-display b { font-size: 36px; line-height: 1.2; }
+.keypad-sheet .cat-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
+.keypad-sheet .cat-btn { gap: 2px; padding: 4px 0; }
+.keypad-sheet .cat-btn .cat-ic { width: 32px; height: 32px; font-size: 18px; border-radius: 10px; }
+.keypad-sheet .often, .keypad-sheet .acc-row, .keypad-sheet .note-row { margin-bottom: 8px; }
+.keypad-sheet .note-row .input { padding-top: 8px; padding-bottom: 8px; min-height: 42px; }
+.keypad-sheet .keypad { margin-bottom: 0; }
+.keypad-sheet .keypad button { height: 44px; }
+.keypad-sheet .sheet-body { padding-bottom: 0; }
+.keypad-sheet .sheet-actions {
+  position: sticky; bottom: 0; margin: 0 -16px; background: var(--card);
+  padding: 8px 16px calc(env(safe-area-inset-bottom, 0px) + 12px);
+}

@@ -292,18 +292,21 @@ const ui = {
   tab: 'daily',
   cat: null,
   account: db.meta.lastAccount || '',
+  homeMonth: null, // null = the current budget month, so it rolls over by itself
+  query: '',
   billMonth: thisMonth(),
   sumMonth: thisMonth(),
 };
 
 // ---------- rendering ----------
-const TITLES = { daily: '首页', bills: '每月账单', reserve: '年度预留', accounts: '户口余额', summary: '总结', settings: '设置' };
+const TITLES = { daily: '首页', bills: '每月账单', reserve: '年度预留', accounts: '户口余额', summary: '总结', settings: '设置', search: '搜索' };
 function render(keepScroll) {
   document.querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === ui.tab ? 'page' : 'false'));
   $('#title').textContent = TITLES[ui.tab];
   const view = $('#view');
   const top = view.scrollTop;
   view.innerHTML = VIEWS[ui.tab]();
+  if (ui.tab === 'search') runSearch();
   view.scrollTop = keepScroll ? top : 0;
   $('#fab').hidden = ui.tab !== 'daily';
 }
@@ -326,10 +329,17 @@ const pickAccs = (assetsOnly) => db.settings.accounts.filter((a) => !assetsOnly 
 function accountSelect(name, current, assetsOnly) {
   return `<select class="input" name="${name}">${pickAccs(assetsOnly).map((a) => `<option value="${esc(a.key)}" ${a.key === current ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`;
 }
+// One scrolling row, most used accounts first.
 function accountChips(current) {
-  const accs = pickAccs();
-  const cols = accs.length <= 4 ? accs.length : 3;
-  return `<div class="seg acc-seg" role="group" aria-label="从哪个户口付" style="grid-template-columns:repeat(${Math.max(1, cols)},minmax(0,1fr))">${accs.map((a) => `<button type="button" data-chip="acc" data-value="${esc(a.key)}" aria-pressed="${a.key === current}">${esc(accShort(a.key))}</button>`).join('')}</div>`;
+  const used = {};
+  for (const e of live()) if (e.type === 'daily') { const k = entryAccount(e); used[k] = (used[k] || 0) + 1; }
+  const accs = pickAccs().sort((a, b) => (used[b.key] || 0) - (used[a.key] || 0));
+  return `<div class="acc-row" role="group" aria-label="从哪个户口付">${accs.map((a) => `<button type="button" class="chip" data-chip="acc" data-value="${esc(a.key)}" aria-pressed="${a.key === current}">${esc(accShort(a.key))}</button>`).join('')}</div>`;
+}
+// Scrolls only the row itself, so the sheet doesn't jump.
+function showPickedAccount() {
+  const on = sheet.querySelector('.acc-row [aria-pressed="true"]');
+  if (on) { const row = on.parentElement; row.scrollLeft = on.offsetLeft - row.offsetLeft - (row.clientWidth - on.offsetWidth) / 2; }
 }
 function entryRow(e, opts = {}) {
   const title = opts.title || (e.type === 'bill' ? billName(e.category) : e.category || TYPE_NAME[e.type]);
@@ -340,11 +350,52 @@ function entryRow(e, opts = {}) {
     <span class="main"><span class="t">${esc(title)}${badge}</span><span class="s">${sub}</span></span>
     <span class="amount">${money(e.amount)}</span></button></li>`;
 }
-function monthNav(which, ym) {
-  return `<div class="month-nav"><button data-action="month" data-which="${which}" data-step="-1" aria-label="上个月">‹</button><strong>${ymLabel(ym)}<small class="muted" style="display:block;font-weight:400">${cycleRange(ym)}</small></strong><button data-action="month" data-which="${which}" data-step="1" aria-label="下个月">›</button></div>`;
+function monthNav(which, ym, atEnd) {
+  return `<div class="month-nav"><button data-action="month" data-which="${which}" data-step="-1" aria-label="上个月">‹</button><strong>${ymLabel(ym)}<small class="muted" style="display:block;font-weight:400">${cycleRange(ym)}</small></strong><button data-action="month" data-which="${which}" data-step="1" aria-label="下个月" ${atEnd ? 'disabled' : ''}>›</button></div>`;
 }
 
 const VIEWS = {};
+
+// One line in a list of mixed records. withDate adds the date, for lists that aren't grouped by day.
+function flowRow(e, withDate) {
+  const d = withDate ? dLabel(e.date) : '';
+  const acc = esc(accShort(entryAccount(e)));
+  const name = e.type === 'bill' ? billName(e.category) : e.category || TYPE_NAME[e.type];
+  const sub = (...p) => [d, ...p].filter(Boolean).join(' · ');
+  const btn = (icon, t, s, amount) => `<li><button class="item" data-action="edit" data-id="${e.id}">${icon}
+      <span class="main"><span class="t">${t}</span><span class="s">${s}</span></span>${amount}</button></li>`;
+  const ic = (tint, glyph) => `<span class="cat-ic ${tint}" aria-hidden="true">${glyph}</span>`;
+  const moved = `<span class="amount muted">${money(e.amount)}<small>不算开销</small></span>`;
+  if (e.type === 'transfer') return btn(ic('t6', '⇄'), esc(e.note || '转账'), sub(`${esc(accName(e.account))} → ${esc(accName(e.to))}`), moved);
+  if (e.type === 'ccpay' || e.type === 'debtpay') return btn(ic('t6', '⇄'), esc(e.note || TYPE_NAME[e.type]), sub(e.note ? TYPE_NAME[e.type] : '', acc), moved);
+  if (e.type === 'income') return btn(ic('t2', '💰'), esc(e.note || e.category), sub(e.note ? esc(e.category) : '', `进 ${acc}`), `<span class="amount down">+${money(e.amount)}<small>收入</small></span>`);
+  const plain = `<span class="amount">${money(e.amount)}</span>`;
+  if (e.type === 'bill') return btn(ic('t3', '🧾'), esc(name), sub('账单', esc(e.note), acc), plain);
+  return btn(catIcon(e.category), esc(e.note || name), sub(e.note ? esc(name) : '', acc), plain);
+}
+function addDays(s, n) {
+  const d = new Date(s + 'T12:00'); d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+// Reminder after two days without a daily expense; the button starts on the first missing day.
+function gapBanner() {
+  const last = live().filter((e) => e.type === 'daily' && e.date <= today()).map((e) => e.date).sort().pop();
+  if (!last) return '';
+  const days = Math.round((new Date(today() + 'T12:00') - new Date(last + 'T12:00')) / 86400000);
+  if (days < 2) return '';
+  return `<div class="banner ${days >= 5 ? 'warn' : 'info'}"><span>已经 ${days} 天没记了，最后一笔是 ${dLabel(last)}。</span><button data-action="add" data-date="${addDays(last, 1)}">补记</button></div>`;
+}
+// Balances at a glance on the home screen: what the cards owe first, then salary bank, TNG and cash.
+function balanceStrip() {
+  const accs = db.settings.accounts;
+  const pick = [...accs.filter((a) => a.kind === 'liability'), accByKey(salaryAcc()), firstAccOf('tng'), firstAccOf('cash')];
+  const cells = [...new Set(pick.filter(Boolean))].map((a) => ({ a, b: estimateBalance(a) })).filter((x) => x.b).slice(0, 4);
+  if (!cells.length) return '';
+  return `<button class="bal-strip" data-action="tab" data-tab="accounts" aria-label="看户口余额">${cells.map(({ a, b }) => {
+    const owe = a.kind === 'liability';
+    return `<span><small>${esc(accShort(a.key))}${owe ? ' 欠' : ''}</small><b class="${(owe && b.amount > 0) || b.amount < 0 ? 'up' : ''}">${Math.round(b.amount).toLocaleString('en-MY')}</b></span>`;
+  }).join('')}</button>`;
+}
 
 const CAT_ICON = { '外食': '🍜', '饮料零食': '🧋', '买菜杂货': '🥬', '车子交通': '🚗', '孩子': '🧒', '日用品': '🧴', '个人护理': '💇', '娱乐': '🎬', '其他': '📦' };
 const CAT_TINTS = ['t1', 't2', 't3', 't4', 't5', 't6'];
@@ -364,8 +415,10 @@ function dayHeading(d) {
 }
 
 VIEWS.daily = () => {
-  const ym = thisMonth();
-  const list = entriesIn('daily', ym).sort(byDateDesc);
+  const now = thisMonth();
+  const ym = ui.homeMonth || now;
+  const isNow = ym === now;
+  const list = entriesIn('daily', ym);
   const spent = sum(list);
   const budget = dailyBudget();
   const left = r2(budget - spent);
@@ -374,7 +427,7 @@ VIEWS.daily = () => {
   const shown = [...list, ...live().filter((e) => (e.type === 'transfer' || e.type === 'income') && ymOf(e.date) === ym)].sort(byDateDesc);
   const paidSalary = entriesIn('income', ym).some((e) => e.category === '薪水');
   const sAcc = salaryAcc();
-  const payCard = !paidSalary && db.settings.income > 0 && sAcc
+  const payCard = isNow && !paidSalary && db.settings.income > 0 && sAcc
     ? `<section class="card pay-card"><span class="cat-ic t2" aria-hidden="true">💰</span><span class="main"><strong>这个月的薪水进了吗？</strong><span class="muted small">${money(db.settings.income)} → ${esc(accName(sAcc))}，金额可以改</span></span><button class="btn small" data-action="income">记入</button></section>`
     : '';
   const days = [];
@@ -382,35 +435,76 @@ VIEWS.daily = () => {
     const last = days[days.length - 1];
     if (last && last.date === e.date) last.items.push(e); else days.push({ date: e.date, items: [e] });
   }
-  const row = (e) => e.type === 'transfer'
-    ? `<li><button class="item" data-action="edit" data-id="${e.id}"><span class="cat-ic t6" aria-hidden="true">⇄</span>
-        <span class="main"><span class="t">${esc(e.note || '转账')}</span><span class="s">${esc(accName(e.account))} → ${esc(accName(e.to))}</span></span>
-        <span class="amount muted">${money(e.amount)}<small>不算开销</small></span></button></li>`
-    : e.type === 'income'
-    ? `<li><button class="item" data-action="edit" data-id="${e.id}"><span class="cat-ic t2" aria-hidden="true">💰</span>
-        <span class="main"><span class="t">${esc(e.note || e.category)}</span><span class="s">${e.note ? esc(e.category) + ' · ' : ''}进 ${esc(accShort(entryAccount(e)))}</span></span>
-        <span class="amount down">+${money(e.amount)}<small>收入</small></span></button></li>`
-    : `<li><button class="item" data-action="edit" data-id="${e.id}">
-        ${catIcon(e.category)}
-        <span class="main"><span class="t">${esc(e.note || e.category)}</span><span class="s">${esc(e.note ? e.category : '')}${e.note ? ' · ' : ''}${esc(accShort(entryAccount(e)))}</span></span>
-        <span class="amount">${money(e.amount)}</span></button></li>`;
   const dayHtml = days.map((d) => {
     const spentDay = sum(d.items.filter((e) => e.type === 'daily'));
     return `<section class="day">
       <div class="day-head"><span>${dayHeading(d.date)}</span><span class="num">${spentDay ? '−' + money(spentDay) : ''}</span></div>
-      <ul class="list">${d.items.map(row).join('')}</ul></section>`;
+      <ul class="list">${d.items.map((e) => flowRow(e)).join('')}</ul></section>`;
   }).join('');
-  return `${setupBanner()}${exportBanner()}
+  const hero = isNow
+    ? `<div class="hero-top"><span>日常开销还剩</span><span>今天 ${money(todaySpent)}</span></div>
+    <div class="big ${left < 0 ? 'neg' : ''}">${money(left)}</div>`
+    : `<div class="hero-top"><span>日常开销</span><span>${list.length} 笔</span></div>
+    <div class="big">${money(spent)}</div>`;
+  const heroSub = isNow
+    ? `<span>已用 ${money(spent)}</span><span>预算 ${money(budget)}</span>`
+    : `<span>预算 ${money(budget)}</span><span>${left < 0 ? '超出' : '剩下'} ${money(Math.abs(left))}</span>`;
+  return `${isNow ? setupBanner() + gapBanner() + exportBanner() : ''}
+  ${monthNav('homeMonth', ym, isNow)}
   <section class="hero-card">
-    <div class="hero-top"><span>${+ym.slice(5)}月 日常开销还剩 <small style="opacity:.75">${cycleRange(ym)}</small></span><span>今天 ${money(todaySpent)}</span></div>
-    <div class="big ${left < 0 ? 'neg' : ''}">${money(left)}</div>
+    ${hero}
     <div class="bar ${left < 0 ? 'over' : ''}"><i style="width:${pct}%"></i></div>
-    <div class="hero-sub"><span>已用 ${money(spent)}</span><span>预算 ${money(budget)}</span></div>
+    <div class="hero-sub">${heroSub}</div>
   </section>
+  ${isNow ? balanceStrip() : ''}
   ${payCard}
-  ${dayHtml || `<div class="empty-state"><div class="empty-ic">🧾</div><div>这个月还没有记录</div><div class="muted small">按右下角的 ＋ 记第一笔</div></div>`}
+  ${dayHtml || `<div class="empty-state"><div class="empty-ic">🧾</div><div>这个月还没有记录</div>${isNow ? '<div class="muted small">按右下角的 ＋ 记第一笔</div>' : ''}</div>`}
   <div class="fab-space"></div>`;
 };
+
+// ---------- search ----------
+// A note like "KL Trip｜午餐" carries the tag "KL Trip".
+const tagOf = (e) => { const m = /^([^｜]+)｜/.exec(e.note || ''); return m ? m[1].trim() : ''; };
+const PENDING = '待确认';
+function searchEntries(q) {
+  const s = String(q || '').trim().toLowerCase();
+  if (!s) return [];
+  const tagged = live().filter((e) => tagOf(e).toLowerCase() === s);
+  if (tagged.length) return tagged.sort(byDateDesc);
+  const words = s.split(/\s+/);
+  return live().filter((e) => {
+    const text = [e.note, e.type === 'bill' ? billName(e.category) : e.category, TYPE_NAME[e.type], accName(entryAccount(e)), e.to ? accName(e.to) : '', e.amount, e.date, dLabel(e.date)].join(' ').toLowerCase();
+    return words.every((w) => text.includes(w));
+  }).sort(byDateDesc);
+}
+VIEWS.search = () => {
+  const tags = [...new Set(live().sort(byDateDesc).map(tagOf).filter(Boolean))].slice(0, 8);
+  if (live().some((e) => (e.note || '').includes(PENDING))) tags.push(PENDING);
+  return `<input class="input" id="q" type="search" enterkeyhint="search" autocomplete="off" placeholder="备注、分类、户口、金额或日期（12/24）" aria-label="搜索记录" value="${esc(ui.query)}">
+  ${tags.length ? `<div class="chips search-tags">${tags.map((t) => `<button class="chip" data-action="tag" data-value="${esc(t)}">${esc(t)}</button>`).join('')}</div>` : ''}
+  <div id="results"></div>`;
+};
+function runSearch() {
+  const box = $('#results');
+  if (!box) return;
+  document.querySelectorAll('[data-action="tag"]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.value === ui.query.trim())));
+  if (!ui.query.trim()) { box.innerHTML = '<div class="empty">可以找所有月份的记录</div>'; return; }
+  const hits = searchEntries(ui.query);
+  if (!hits.length) { box.innerHTML = '<div class="empty">找不到符合的记录</div>'; return; }
+  const spend = sum(hits.filter((e) => SPEND_TYPES.has(e.type)));
+  const inc = sum(hits.filter((e) => e.type === 'income'));
+  const MAX = 200;
+  box.innerHTML = `<section class="card"><div class="row"><span>${hits.length} 笔</span><span class="num">${inc ? `<span class="down">收入 ${money(inc)}</span>　` : ''}开销 <b>${money(spend)}</b></span></div></section>
+    <section class="card"><ul class="list">${hits.slice(0, MAX).map((e) => flowRow(e, true)).join('')}</ul>${hits.length > MAX ? `<div class="empty">只显示最近 ${MAX} 笔，总数已包括全部</div>` : ''}</section>`;
+}
+function openCategory(cat) {
+  const list = entriesIn('daily', ui.sumMonth).filter((e) => e.category === cat).sort(byDateDesc);
+  openSheet({
+    title: `${cat} · ${ymLabel(ui.sumMonth)}`,
+    body: `<div class="row muted small"><span>${list.length} 笔</span><span class="num">${money(sum(list))}</span></div><ul class="list">${list.map((e) => flowRow(e, true)).join('')}</ul>`,
+    submit: null,
+  });
+}
 
 // ---------- add / edit a daily entry (keypad sheet) ----------
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', 'del'];
@@ -420,7 +514,42 @@ const amountHead = (amt, fresh) => `<input type="hidden" name="amount" value="${
 const MODES = [['expense', '开销'], ['transfer', '转账'], ['income', '收入']];
 const modeSwitch = (mode) => `<div class="seg mode-seg" role="group" aria-label="类型">${MODES.map(([k, v]) => `<button type="button" data-action="addMode" data-mode="${k}" aria-pressed="${mode === k}">${v}</button>`).join('')}</div>`;
 
-function openAdd(id, mode, keepAmount) {
+// Notes used at least twice in the last 60 days, most frequent first, with their latest details.
+function frequentEntries() {
+  const since = addDays(today(), -60);
+  const groups = new Map();
+  for (const e of live().filter((x) => x.type === 'daily' && x.note && x.date >= since && !x.note.includes('｜') && !x.note.includes(PENDING)).sort(byDateDesc)) {
+    const k = normNote(e.note);
+    const g = groups.get(k);
+    if (g) g.n++; else groups.set(k, { e, n: 1 });
+  }
+  return [...groups.values()].filter((g) => g.n >= 2).sort((a, b) => b.n - a.n).slice(0, 6).map((g) => g.e);
+}
+function useFrequent(id) {
+  const e = db.entries.find((x) => x.id === id);
+  const form = sheet.querySelector('form');
+  if (!e || !form) return;
+  form.note.value = e.note;
+  // keep an amount that was already typed; otherwise suggest the last one
+  if (!form.amount.value || form.amount.dataset.fresh) {
+    form.amount.value = String(e.amount); form.amount.dataset.fresh = '1';
+    sheet.querySelector('[data-amt]').textContent = form.amount.value;
+  }
+  for (const [g, v] of [['cat', e.category], ['acc', entryAccount(e)]]) {
+    const hit = [...form.querySelectorAll(`[data-chip="${g}"]`)].find((c) => c.dataset.value === v);
+    if (hit) hit.click();
+  }
+  showPickedAccount();
+}
+// New expenses go to today, or to the end of the past month being viewed.
+function defaultDate() {
+  if (ui.tab !== 'daily' || !ui.homeMonth) return today();
+  const end = `${ui.homeMonth}-${CYCLE_DAY - 1}`;
+  return end < today() ? end : today();
+}
+
+// next = { date, saved }: set when adding several in a row or filling in a missed day
+function openAdd(id, mode, keepAmount, next = {}) {
   const e = id ? db.entries.find((x) => x.id === id) : null;
   if ((e && e.type === 'transfer') || (!e && mode === 'transfer')) return openTransfer(e, keepAmount);
   if ((e && e.type === 'income') || (!e && mode === 'income')) return openIncome(e, keepAmount);
@@ -429,15 +558,20 @@ function openAdd(id, mode, keepAmount) {
   const cat = e ? e.category : (cats.includes(ui.cat) ? ui.cat : cats[0]);
   const acc = e ? entryAccount(e) : (accByKey(ui.account) ? ui.account : accForMethod(db.meta.lastMethod || 'cash'));
   const amt = e ? String(e.amount) : (keepAmount || '');
-  const keys = KEYS;
+  const date = e ? e.date : (next.date || defaultDate());
+  const often = e ? [] : frequentEntries();
+  let savedDate = date, savedText = '';
   openSheet({
-    title: e ? '修改记录' : '记一笔',
+    title: e ? '修改记录' : (next.saved || '记一笔'),
     body: `${e ? '' : modeSwitch('expense')}${amountHead(amt)}
-      <div class="cat-grid">${cats.map((c) => `<button type="button" class="cat-btn" data-chip="cat" data-value="${esc(c)}" aria-pressed="${c === cat}">${catIcon(c)}<span>${c.length > 3 ? esc(c.slice(0, Math.ceil(c.length / 2))) + '<br>' + esc(c.slice(Math.ceil(c.length / 2))) : esc(c)}</span></button>`).join('')}</div>
+      ${often.length ? `<div class="often" role="group" aria-label="常用">${often.map((x) => `<button type="button" class="chip" data-action="often" data-id="${x.id}">${esc(x.note)}</button>`).join('')}</div>` : ''}
+      <div class="cat-grid">${cats.map((c) => `<button type="button" class="cat-btn" data-chip="cat" data-value="${esc(c)}" aria-pressed="${c === cat}">${catIcon(c)}<span>${esc(c)}</span></button>`).join('')}</div>
       ${accountChips(acc)}
-      <div class="note-row"><input class="input" name="note" value="${esc(e ? e.note : '')}" placeholder="备注，例如：麦当劳" enterkeyhint="done"><input class="input date-chip" type="date" name="date" value="${e ? e.date : today()}" max="${today()}" aria-label="日期"></div>
-      <div class="keypad">${keys.map((k) => `<button type="button" data-action="key" data-key="${k}" ${k === 'del' ? 'aria-label="删除"' : ''}>${k === 'del' ? '⌫' : k}</button>`).join('')}</div>`,
+      <div class="note-row"><input class="input" name="note" value="${esc(e ? e.note : '')}" placeholder="备注，例如：麦当劳" enterkeyhint="done"><input class="input date-chip" type="date" name="date" value="${date}" max="${today()}" aria-label="日期"></div>
+      ${keypadHtml()}`,
     submit: e ? '保存' : '记下来',
+    more: e ? null : '再记一笔',
+    onMore: () => openAdd(null, 'expense', '', { date: savedDate, saved: savedText }),
     danger: e ? '删除' : null,
     onDanger: () => { if (confirm('确定删除这笔记录？')) { deleteEntry(e.id); toast('已删除'); return true; } return false; },
     onSubmit: (fd, form) => {
@@ -447,7 +581,10 @@ function openAdd(id, mode, keepAmount) {
       const category = (pick('cat') || {}).value || cats[0];
       const a = (pick('acc') || {}).value || acc;
       ui.cat = category; ui.account = a; db.meta.lastAccount = a;
-      if (!e && guardDuplicate(c, a)) return true;
+      savedDate = c.date;
+      const handled = !e && guardDuplicate(c, a);
+      savedText = handled === 'skipped' ? '上一笔没有记' : `已记 ${money(c.amount)}，下一笔`;
+      if (handled) return true;
       upsertEntry(Object.assign(e ? { ...e } : { id: uid(), type: 'daily' }, { category, account: a, method: accMethod(accByKey(a)) }, c));
       toast(e ? '已更新' : `已记 ${money(c.amount)} ${category} · ${accShort(a)}`);
       maybeAskStart(a);
@@ -456,6 +593,7 @@ function openAdd(id, mode, keepAmount) {
     noAutofocus: true,
   });
   sheet.classList.add('keypad-sheet');
+  showPickedAccount();
 }
 
 // A daily expense that looks like a bill or a card payment is usually a double entry.
@@ -761,8 +899,8 @@ VIEWS.summary = () => {
     .filter((x) => x.v > 0).sort((a, b) => b.v - a.v);
   const cmax = Math.max(1, ...cats.map((x) => x.v));
   const budget = dailyBudget();
-  const catHtml = cats.map((x) => `<div class="cbar">${catIcon(x.c)}<div class="cbar-main"><div class="row small"><span>${esc(x.c)} <span class="muted">${x.n} 笔</span></span><span class="num"><b>${money(x.v)}</b></span></div>
-      <div class="bar thin"><i style="width:${(x.v / cmax) * 100}%"></i></div></div></div>`).join('');
+  const catHtml = cats.map((x) => `<button class="cbar" data-action="category" data-value="${esc(x.c)}">${catIcon(x.c)}<div class="cbar-main"><div class="row small"><span>${esc(x.c)} <span class="muted">${x.n} 笔</span></span><span class="num"><b>${money(x.v)}</b> <span class="muted" aria-hidden="true">›</span></span></div>
+      <div class="bar thin"><i style="width:${(x.v / cmax) * 100}%"></i></div></div></button>`).join('');
 
   // 3) bills that differ from budget
   const diffs = db.settings.bills.map((b) => { const e = billEntry(b.key, ym); return e ? { b, e, d: r2(e.amount - b.amount) } : null; })
@@ -884,14 +1022,16 @@ function billAccSelect(cur) {
 // ---------- sheet (bottom dialog) ----------
 const sheet = $('#sheet');
 let sheetHandlers = {};
-function openSheet({ title, body, submit = '保存', onSubmit, danger, onDanger, noAutofocus }) {
+let wantMore = false; // the sheet was submitted with “再记一笔”
+function openSheet({ title, body, submit = '保存', onSubmit, danger, onDanger, more, onMore, noAutofocus }) {
   sheet.classList.remove('keypad-sheet');
   sheet.innerHTML = `<form class="sheet-body" data-form="sheet" autocomplete="off" tabindex="-1">
     <div class="sheet-head"><h3>${esc(title)}</h3><button type="button" class="icon-btn" data-action="sheetClose" aria-label="关闭">✕</button></div>
     ${body}
-    <div class="sheet-actions">${danger ? `<button type="button" class="btn danger" data-action="sheetDanger">${esc(danger)}</button>` : ''}<button class="btn" type="submit">${esc(submit)}</button></div>
+    ${submit ? `<div class="sheet-actions">${danger ? `<button type="button" class="btn danger" data-action="sheetDanger">${esc(danger)}</button>` : ''}${more ? `<button type="button" class="btn ghost" data-action="sheetMore">${esc(more)}</button>` : ''}<button class="btn" type="submit">${esc(submit)}</button></div>` : ''}
   </form>`;
-  sheetHandlers = { onSubmit, onDanger };
+  sheetHandlers = { onSubmit, onDanger, onMore };
+  wantMore = false;
   sheet.showModal();
   const first = sheet.querySelector('input[name="amount"]');
   if (first && !noAutofocus) setTimeout(() => first.focus(), 50);
@@ -1263,9 +1403,13 @@ function toast(msg) {
 
 // ---------- events ----------
 const ACTIONS = {
-  tab: (el) => { ui.tab = el.dataset.tab; render(); },
+  tab: (el) => { ui.tab = el.dataset.tab; ui.homeMonth = null; render(); if (ui.tab === 'search') $('#q').focus(); },
+  tag: (el) => { ui.query = ui.query.trim() === el.dataset.value ? '' : el.dataset.value; $('#q').value = ui.query; runSearch(); },
+  category: (el) => openCategory(el.dataset.value),
+  often: (el) => useFrequent(el.dataset.id),
+  sheetMore: () => { wantMore = true; sheet.querySelector('form').requestSubmit(); wantMore = false; },
   edit: (el) => { const e = db.entries.find((x) => x.id === el.dataset.id); if (e && (e.type === 'daily' || e.type === 'transfer' || e.type === 'income')) openAdd(e.id); else editEntry(el.dataset.id); },
-  add: () => openAdd(),
+  add: (el) => openAdd(null, 'expense', '', { date: el.dataset.date }),
   income: () => openAdd(null, 'income'),
   addMode: (el) => { const f = sheet.querySelector('form'); openAdd(null, el.dataset.mode, f && f.amount ? f.amount.value : ''); },
   debt: (el) => openDebt(el.dataset.key),
@@ -1275,7 +1419,13 @@ const ACTIONS = {
   ccpay: ccPay,
   reserveAdd,
   balances: updateBalances,
-  month: (el) => { ui[el.dataset.which] = addMonths(ui[el.dataset.which], +el.dataset.step); render(true); },
+  month: (el) => {
+    const w = el.dataset.which;
+    const to = addMonths(ui[w] || thisMonth(), +el.dataset.step);
+    if (w !== 'homeMonth') { ui[w] = to; return render(true); }
+    ui.homeMonth = to >= thisMonth() ? null : to;
+    render();
+  },
   export: doExport,
   exportSettings,
   pasteSettings,
@@ -1310,10 +1460,13 @@ document.addEventListener('submit', (ev) => {
   if (kind === 'settings') {
     saveSettings(form);
   } else if (kind === 'sheet') {
+    const again = wantMore ? sheetHandlers.onMore : null;
+    wantMore = false;
     const ok = sheetHandlers.onSubmit ? sheetHandlers.onSubmit(new FormData(form), form) : true;
-    if (ok !== false) { closeSheet(); render(true); }
+    if (ok !== false) { closeSheet(); render(true); if (again) again(); }
   }
 });
+document.addEventListener('input', (ev) => { if (ev.target.id === 'q') { ui.query = ev.target.value; runSearch(); } });
 document.addEventListener('change', (ev) => {
   const t = ev.target;
   if (t.matches('input[type="file"][data-import]')) handleImport(t);
