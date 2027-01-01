@@ -171,11 +171,6 @@ main#view { overflow-y: auto; overscroll-behavior: contain; padding: 4px 16px 24
 .trend .col.none i { background: var(--line); }
 .trend .col b { font-weight: 600; color: var(--text); font-size: 11px; margin-bottom: 2px; }
 
-.edit-row { display: grid; grid-template-columns: 1fr 86px 92px 30px; gap: 6px; align-items: center; margin-bottom: 6px; }
-.edit-row.acc { grid-template-columns: 1fr 96px 30px; }
-.edit-row.res { grid-template-columns: 1fr 74px 86px 30px; }
-.edit-row .input { padding: 8px; font-size: 16px; }
-.edit-row .flags { grid-column: 1 / -1; display: flex; gap: 14px; font-size: 13px; color: var(--muted); margin: -2px 0 6px 2px; }
 .x { width: 30px; height: 30px; border-radius: 8px; color: var(--muted); font-size: 18px; }
 .x:active { background: var(--line); }
 
@@ -317,7 +312,6 @@ dialog#sheet::backdrop { background: rgb(0 0 0 / 0.4); }
 .xfer-row { display: grid; grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1fr); gap: 6px; align-items: center; margin-bottom: 6px; }
 .xfer-arrow { text-align: center; color: var(--muted); font-size: 18px; }
 .xfer-hint { margin: 0 2px 10px; }
-.edit-row.debt { grid-template-columns: 1fr 80px 112px 30px; }
 .mini-select { font-size: 14px; padding: 3px 6px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
 .debt-item .main { display: flex; flex-direction: column; gap: 6px; }
 .debt-item .row.s { display: flex; font-size: 12px; color: var(--muted); }
@@ -427,3 +421,33 @@ main#view { padding-bottom: 40px; }
 .link-card:active { background: var(--line); }
 .back { color: var(--accent); font-weight: 600; min-height: 44px; padding: 0 12px 0 0; }
 .bal-strip small { font-size: 11.5px; }
+
+/* v11: first-time setup, settings menu */
+.in-setup .tabs, .in-setup .top .icon-btn { display: none; }
+.in-setup .app { grid-template-rows: auto minmax(0, 1fr); }
+.set-progress { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 4px 0 20px; }
+.set-progress i { height: 5px; border-radius: 99px; background: var(--line); }
+.set-progress i.on { background: var(--coral); }
+.set-title { font-size: 24px; line-height: 1.25; margin: 0 0 4px; }
+.set-sub { margin: 0 0 16px; }
+.set-row { display: grid; grid-template-columns: minmax(0, 1fr) 116px 36px; gap: 6px; align-items: center; margin-bottom: 8px; }
+.set-row .x { width: 36px; height: 44px; }
+.set-from { grid-column: 1 / -1; font-size: 13px; color: var(--muted); padding: 0 0 6px 4px; }
+.set-label { margin: 12px 0 8px; }
+.amount-wrap .money-in { padding-left: 46px; }
+.text-btn { display: block; width: 100%; min-height: 44px; padding: 11px 0; text-align: center; color: var(--accent); font-weight: 600; font-size: 14px; cursor: pointer; }
+.text-btn.left { text-align: left; }
+.setup-form .sheet-actions { margin-bottom: 6px; }
+.menu-v { color: var(--muted); font-weight: 500 !important; }
+.item { min-height: 48px; }
+.cat-line { display: flex; align-items: center; }
+.check { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; }
+.check:last-of-type { margin-bottom: 8px; }
+.check input { width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--accent); flex: none; }
+.check small { display: block; font-size: 12.5px; }
+.more summary { color: var(--muted); font-size: 14px; min-height: 32px; display: flex; align-items: center; cursor: pointer; }
+.more summary::before { content: '›'; margin-right: 8px; transition: transform 140ms var(--ease-out); }
+.more[open] summary::before { transform: rotate(90deg); }
+.more .stack { padding-top: 10px; }
+.ask-card { display: flex; flex-direction: column; gap: 6px; }
+.ask-card .row { margin-top: 6px; justify-content: flex-start; }

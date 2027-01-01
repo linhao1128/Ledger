@@ -1,5 +1,5 @@
 // Bump VERSION on every release so phones pick up the new files.
-const VERSION = 'ledger-v10';
+const VERSION = 'ledger-v11';
 const FILES = ['./', 'index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icons/sparefish-192.png', 'icons/sparefish-512.png', 'icons/sparefish-maskable-512.png'];
 
 // cache: 'reload' skips the browser's HTTP cache, so a release never mixes old and new files.
