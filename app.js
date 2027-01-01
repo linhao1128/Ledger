@@ -299,16 +299,16 @@ const ui = {
 };
 
 // ---------- rendering ----------
-const TITLES = { daily: '首页', bills: '每月账单', reserve: '年度预留', accounts: '户口余额', summary: '总结', settings: '设置', search: '搜索' };
+const TITLES = { daily: 'Sparefish', bills: '每月账单', reserve: '年度预留', accounts: '户口余额', summary: '总结', settings: '设置', search: '搜索' };
 function render(keepScroll) {
-  document.querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === ui.tab ? 'page' : 'false'));
-  $('#title').textContent = TITLES[ui.tab];
+  const navTab = ui.tab === 'reserve' ? 'accounts' : ui.tab; // 年度预留 lives under 户口
+  document.querySelectorAll('.tabs [data-tab]').forEach((b) => b.setAttribute('aria-current', b.dataset.tab === navTab ? 'page' : 'false'));
+  $('#title').innerHTML = ui.tab === 'daily' ? `<span class="brand"><span class="brand-ic">${FISH}</span>${TITLES.daily}</span>` : esc(TITLES[ui.tab]);
   const view = $('#view');
   const top = view.scrollTop;
   view.innerHTML = VIEWS[ui.tab]();
   if (ui.tab === 'search') runSearch();
   view.scrollTop = keepScroll ? top : 0;
-  $('#fab').hidden = ui.tab !== 'daily';
 }
 
 function setupBanner() {
@@ -377,11 +377,11 @@ function flowRow(e, withDate) {
       <span class="main"><span class="t">${t}</span><span class="s">${s}</span></span>${amount}</button></li>`;
   const ic = (tint, glyph) => `<span class="cat-ic ${tint}" aria-hidden="true">${glyph}</span>`;
   const moved = `<span class="amount muted">${money(e.amount)}<small>不算开销</small></span>`;
-  if (e.type === 'transfer') return btn(ic('t6', '⇄'), esc(e.note || '转账'), sub(`${esc(accName(e.account))} → ${esc(accName(e.to))}`), moved);
-  if (e.type === 'ccpay' || e.type === 'debtpay') return btn(ic('t6', '⇄'), esc(e.note || TYPE_NAME[e.type]), sub(e.note ? TYPE_NAME[e.type] : '', acc), moved);
-  if (e.type === 'income') return btn(ic('t2', '💰'), esc(e.note || e.category), sub(e.note ? esc(e.category) : '', `进 ${acc}`), `<span class="amount down">+${money(e.amount)}<small>收入</small></span>`);
+  if (e.type === 'transfer') return btn(ic('t7', icon('swap')), esc(e.note || '转账'), sub(`${esc(accName(e.account))} → ${esc(accName(e.to))}`), moved);
+  if (e.type === 'ccpay' || e.type === 'debtpay') return btn(ic('t7', icon('swap')), esc(e.note || TYPE_NAME[e.type]), sub(e.note ? TYPE_NAME[e.type] : '', acc), moved);
+  if (e.type === 'income') return btn(ic('t4', icon('coin')), esc(e.note || e.category), sub(e.note ? esc(e.category) : '', `进 ${acc}`), `<span class="amount down">+${money(e.amount)}<small>收入</small></span>`);
   const plain = `<span class="amount">${money(e.amount)}</span>`;
-  if (e.type === 'bill') return btn(ic('t3', '🧾'), esc(name), sub('账单', esc(e.note), acc), plain);
+  if (e.type === 'bill') return btn(ic('t3', icon('bill')), esc(name), sub('账单', esc(e.note), acc), plain);
   return btn(catIcon(e.category), esc(e.note || name), sub(e.note ? esc(name) : '', acc), plain);
 }
 function addDays(s, n) {
@@ -408,11 +408,28 @@ function balanceStrip() {
   }).join('')}</button>`;
 }
 
-const CAT_ICON = { '外食': '🍜', '饮料零食': '🧋', '买菜杂货': '🥬', '车子交通': '🚗', '孩子': '🧒', '日用品': '🧴', '个人护理': '💇', '娱乐': '🎬', '其他': '📦' };
+// Line icons on a 24 × 24 grid, drawn with the current text colour.
+const ICONS = {
+  bowl: '<path d="M3 11h18a9 9 0 0 1-5.500 8.300V21h-7v-1.700A9 9 0 0 1 3 11zM9 7.500c0-2 1.500-2 1.500-4M14 7.500c0-2 1.500-2 1.500-4"/>',
+  cup: '<path d="M6 8h12l-1.500 13h-9zM5 8h14M12 8l2-5h3M7 13h10"/>',
+  bag: '<path d="M4.500 8h15L18 20.500H6zM8.500 11V7a3.500 3.500 0 0 1 7 0v4"/>',
+  car: '<path d="M3.500 17v-5l2.200-5.500h12.600l2.200 5.500v5zM3.500 12h17M6.500 17v2.500M17.500 17v2.500M7 14.500h.01M17 14.500h.01"/>',
+  child: '<circle cx="12" cy="12" r="8.500"/><path d="M9 11h.01M15 11h.01M9 15c1.800 1.600 4.200 1.600 6 0M12 3.500c0 2-1.500 2.500-2.500 2"/>',
+  bottle: '<path d="M7 10h10v11H7zM9.500 10V7h5v3M12 7V4h4M7 15h10"/>',
+  scissors: '<circle cx="6" cy="6.500" r="2.800"/><circle cx="6" cy="17.500" r="2.800"/><path d="M8.400 8 20 17M8.400 16 20 7"/>',
+  ticket: '<path d="M3.500 7h17v3.500a1.800 1.800 0 0 0 0 3.500V17h-17v-3a1.800 1.800 0 0 0 0-3.500zM14 7v10"/>',
+  box: '<path d="M4 8l8-4.500L20 8v8.500L12 21l-8-4.500zM4 8l8 4.500L20 8M12 12.500V21"/>',
+  coin: '<circle cx="12" cy="12" r="8.500"/><path d="M12 7.500v9M8.500 13l3.500 3.500 3.500-3.500"/>',
+  swap: '<path d="M4 8.500h15M15.500 5 19 8.500 15.500 12M20 15.500H5M8.500 12 5 15.500 8.500 19"/>',
+  bill: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/>',
+};
+const icon = (n) => `<svg viewBox="0 0 24 24" class="ic" aria-hidden="true">${ICONS[n]}</svg>`;
+const FISH = '<svg viewBox="85 130 350 250" class="fish" aria-hidden="true"><path class="body" d="M93 264c44-84 132-112 206-62 24 16 42 38 56 62-14 24-32 46-56 62-74 50-162 22-206-62z"/><path class="fin" d="M331 264c22-44 52-70 88-80-12 30-16 54-16 80s4 50 16 80c-36-10-66-36-88-80zM189 188c22-34 56-48 96-42-14 16-20 32-20 52-26-12-50-16-76-10z"/><path class="arc" d="M207 222c22 26 22 58 0 84M255 216c26 30 26 66 0 96"/><circle class="eye" cx="155" cy="250" r="13"/></svg>';
+const CAT_ICON = { '外食': 'bowl', '饮料零食': 'cup', '买菜杂货': 'bag', '车子交通': 'car', '孩子': 'child', '日用品': 'bottle', '个人护理': 'scissors', '娱乐': 'ticket', '其他': 'box' };
 const CAT_TINTS = ['t1', 't2', 't3', 't4', 't5', 't6'];
 function catIcon(c) {
   const i = Math.max(0, db.settings.dailyCategories.indexOf(c));
-  const glyph = CAT_ICON[c] || esc(String(c || '?').slice(0, 1));
+  const glyph = CAT_ICON[c] ? icon(CAT_ICON[c]) : esc(String(c || '?').slice(0, 1));
   return `<span class="cat-ic ${CAT_TINTS[i % CAT_TINTS.length]}" aria-hidden="true">${glyph}</span>`;
 }
 function dayHeading(d) {
@@ -439,7 +456,7 @@ VIEWS.daily = () => {
   const paidSalary = entriesIn('income', ym).some((e) => e.category === '薪水');
   const sAcc = salaryAcc();
   const payCard = isNow && !paidSalary && db.settings.income > 0 && sAcc
-    ? `<section class="card pay-card"><span class="cat-ic t2" aria-hidden="true">💰</span><span class="main"><strong>这个月的薪水进了吗？</strong><span class="muted small">${money(db.settings.income)} → ${esc(accName(sAcc))}，金额可以改</span></span><button class="btn small" data-action="income">记入</button></section>`
+    ? `<section class="card pay-card"><span class="cat-ic t4" aria-hidden="true">${icon('coin')}</span><span class="main"><strong>这个月的薪水进了吗？</strong><span class="muted small">${money(db.settings.income)} → ${esc(accName(sAcc))}，金额可以改</span></span><button class="btn small" data-action="income">记入</button></section>`
     : '';
   const days = [];
   for (const e of shown) {
@@ -469,8 +486,7 @@ VIEWS.daily = () => {
   </section>
   ${isNow ? balanceStrip() : ''}
   ${payCard}
-  ${dayHtml || `<div class="empty-state"><div class="empty-ic">🧾</div><div>这个月还没有记录</div>${isNow ? '<div class="muted small">按右下角的 ＋ 记第一笔</div>' : ''}</div>`}
-  <div class="fab-space"></div>`;
+  ${dayHtml || `<div class="empty-state"><div class="empty-ic">${FISH}</div><div>这个月还没有记录</div>${isNow ? '<div class="muted small">按下面的 ＋ 记第一笔</div>' : ''}</div>`}`;
 };
 
 // ---------- search ----------
@@ -788,7 +804,8 @@ VIEWS.reserve = () => {
   const items = db.settings.reserveItems;
   const monthly = sum(db.settings.bills.filter((b) => b.toReserve));
   const doneThisYear = (name) => spends.filter((e) => e.category === name && e.date.startsWith(year));
-  return `<section class="card hero">
+  return `<button class="back" data-action="tab" data-tab="accounts">‹ 户口</button>
+  <section class="card hero">
     <div class="label">预留户口应有余额</div>
     <div class="big ${bal < 0 ? 'neg' : ''}">${money(bal)}</div>
     <div class="muted small">每月转入 ${money(monthly)}（在“账单”记已付），减去下面的开销。可以跟银行 app 里的余额对一对。</div>
@@ -840,6 +857,7 @@ VIEWS.accounts = () => {
     return `<li><div class="item"><span class="main"><span class="t">${esc(a.name)}${a.kind === 'liability' ? '<span class="badge cc">欠款</span>' : ''}</span><span class="s">${sub}</span></span><span class="amount">${b ? money(a.kind === 'liability' ? -b.amount : b.amount) : '—'}</span></div></li>`;
   }).join('')}</ul>
   <div class="muted small" style="margin-top:6px">记开销、账单、转账、收入、还款时选的户口都会自动加减。偶尔跟银行 app 对一下，不一样就按“更新余额”。</div></section>
+  <button class="card link-card" data-action="tab" data-tab="reserve"><span><strong>年度预留</strong><small class="muted">路税、校服、生日等一年才付几次的钱</small></span><b class="num">${money(reserveBalance())} ›</b></button>
   <section class="card"><h2>欠款${ds.length ? `<small>还剩 ${money(left)} / ${money(orig)}</small>` : ''}</h2>
     ${ds.length ? `<ul class="list">${ds.map(debtRow).join('')}</ul><div class="muted small" style="margin-top:6px">点一笔欠款记录还款。还款不算开销。</div>` : '<div class="empty">没有欠款。可以在“设置”添加。</div>'}
   </section>
@@ -952,7 +970,7 @@ VIEWS.summary = () => {
     ${catHtml || '<div class="empty">这个月没有日常开销记录</div>'}
   </section>
   <section class="card"><h2>账单跟预算不一样的</h2>
-    ${diffHtml || `<div class="empty">${bills.length ? '已付的账单都跟预算一样 👍' : '这个月还没记账单'}</div>`}
+    ${diffHtml || `<div class="empty">${bills.length ? '已付的账单都跟预算一样' : '这个月还没记账单'}</div>`}
   </section>
   ${trend ? `<section class="card"><h2>会变的账单<small>最近 6 个月</small></h2>${trend}</section>` : ''}
   ${methods.length ? `<section class="card"><h2>付款方式</h2><div class="kv">${methods.map((x) => `<span>${esc(x.k)}</span><span class="v">${money(x.v)}</span>`).join('')}</div></section>` : ''}`;
@@ -1013,7 +1031,7 @@ VIEWS.settings = () => {
     <button class="btn block" type="submit" style="margin-bottom:12px">保存设置</button>
   </form>
   <section class="card"><h2>危险区</h2><button class="btn danger block" data-action="wipe">清除这部手机上的所有资料</button></section>
-  <div class="muted small" style="text-align:center">家庭记账 · 资料只存在这部手机</div>`;
+  <div class="muted small" style="text-align:center">Sparefish · 资料只存在这部手机</div>`;
 };
 VIEWS._rowTemplates = {
   bill: () => ({ key: '', name: '', amount: 0, account: defaultBank(), method: 'debit', variable: false, toReserve: false }),

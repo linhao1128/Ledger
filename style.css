@@ -1,12 +1,16 @@
 :root {
-  --bg: #f6f7f5;
+  --bg: #f3f8f7;
   --card: #ffffff;
-  --text: #1a1d1a;
-  --muted: #687068;
-  --line: #e3e7e2;
-  --accent: #1f7a4d;
+  --text: #10302f;
+  --muted: #587270;
+  --line: #dfeae8;
+  --accent: #0e5a5e;
   --accent-text: #ffffff;
-  --accent-weak: #e4f1e8;
+  --accent-weak: #dcefee;
+  --hero: #0e5a5e;
+  --gold: #ffd27a;
+  --coral: #ff8a5c;
+  --coral-text: #3a1405;
   --danger: #c0392b;
   --danger-weak: #fbe9e7;
   --warn: #a8661a;
@@ -16,14 +20,15 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #111412;
-    --card: #1a1e1b;
-    --text: #e8ebe8;
-    --muted: #9aa29b;
-    --line: #2b322c;
-    --accent: #4cc184;
-    --accent-text: #0d1f14;
-    --accent-weak: #1c3325;
+    --bg: #0c1717;
+    --card: #142323;
+    --text: #e6f0ef;
+    --muted: #94aba9;
+    --line: #243837;
+    --accent: #6cc9c2;
+    --accent-text: #06201f;
+    --accent-weak: #17393a;
+    --hero: #0f4a4d;
     --danger: #ff6b5e;
     --danger-weak: #3a1e1b;
     --warn: #e0a85a;
@@ -372,3 +377,53 @@ dialog#sheet.keypad-sheet, .keypad-sheet .sheet-body { max-height: 97dvh; }
   position: sticky; bottom: 0; margin: 0 -16px; background: var(--card);
   padding: 8px 16px calc(env(safe-area-inset-bottom, 0px) + 12px);
 }
+
+/* v10: Sparefish look */
+:root {
+  --t1: #ffe6d9; --t2: #fbe3ee; --t3: #d8eeee; --t4: #fff0cf; --t5: #e9e5fb; --t6: #e2f0dc; --t7: #e6eeed;
+  --c1: #b2451c; --c2: #a83a70; --c3: #0e5a5e; --c4: #8a5c00; --c5: #5a46b0; --c6: #3d6f2b; --c7: #587270;
+  --rest: #dbe6e4;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --t1: #40261a; --t2: #3c2231; --t3: #17393a; --t4: #3a2f16; --t5: #2b2747; --t6: #22351d; --t7: #22302f;
+    --c1: #ffb18f; --c2: #f4a3c8; --c3: #7fd6cf; --c4: #ffd27a; --c5: #bcaffa; --c6: #a5d693; --c7: #a7bcba;
+    --rest: #2b3d3c;
+  }
+}
+.card, .day, .bal-strip { border-radius: 20px; }
+.ic { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.cat-ic { border-radius: 13px; }
+.cat-ic.t1 { color: var(--c1); } .cat-ic.t2 { color: var(--c2); } .cat-ic.t3 { color: var(--c3); } .cat-ic.t4 { color: var(--c4); }
+.cat-ic.t5 { color: var(--c5); } .cat-ic.t6 { color: var(--c6); } .cat-ic.t7 { background: var(--t7); color: var(--c7); }
+
+.fish .body { fill: var(--gold); } .fish .fin { fill: var(--coral); } .fish .eye { fill: #0e5a5e; }
+.fish .arc { fill: none; stroke: var(--coral); stroke-width: 13; stroke-linecap: round; }
+.brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 800; letter-spacing: -0.01em; }
+.brand-ic { width: 34px; height: 34px; border-radius: 11px; background: #0e5a5e; display: grid; place-items: center; }
+.brand-ic .fish { width: 25px; }
+.empty-ic .fish { width: 92px; }
+
+.hero-card {
+  color: #fff; border-radius: 24px; padding: 18px 18px 16px;
+  background: var(--hero) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='85 130 350 250' fill='%23fff' opacity='.11'%3E%3Cpath d='M93 264c44-84 132-112 206-62 24 16 42 38 56 62-14 24-32 46-56 62-74 50-162 22-206-62zM331 264c22-44 52-70 88-80-12 30-16 54-16 80s4 50 16 80c-36-10-66-36-88-80zM189 188c22-34 56-48 96-42-14 16-20 32-20 52-26-12-50-16-76-10z'/%3E%3C/svg%3E") no-repeat right -26px bottom -18px / 178px;
+}
+.hero-card .hero-top, .hero-card .hero-sub { opacity: 1; }
+.hero-card .big { font-weight: 800; }
+.hero-card .bar > i { background: var(--gold); }
+
+.tabs { align-items: center; }
+.tabs .fab {
+  position: static; width: 56px; height: 56px; margin: -28px auto 0; padding: 0; display: grid; place-items: center;
+  border-radius: 20px; background: var(--coral); color: var(--coral-text); box-shadow: 0 6px 16px rgb(178 69 28 / 0.32);
+}
+.tabs .fab:active { background: var(--coral); transform: scale(0.94); }
+.tabs .fab svg { width: 28px; height: 28px; stroke-width: 2.4; }
+main#view { padding-bottom: 40px; }
+
+.link-card { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left; }
+.link-card small { display: block; font-size: 12.5px; }
+.link-card b { white-space: nowrap; }
+.link-card:active { background: var(--line); }
+.back { color: var(--accent); font-weight: 600; min-height: 44px; padding: 0 12px 0 0; }
+.bal-strip small { font-size: 11.5px; }
