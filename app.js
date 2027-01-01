@@ -315,8 +315,19 @@ function setupBanner() {
   if (isSetUp()) return '';
   return `<div class="banner info"><span>还没有设置收入和账单。先在“设置”导入设置文件。</span><button data-action="tab" data-tab="settings">去设置</button></div>`;
 }
+// Some phones never report that sharing finished, so an export stays "pending" until it is confirmed.
+function pendingExportBanner() {
+  if (!db.meta.exportPending) return '';
+  return `<div class="banner info"><span>刚才导出的备份，存好了吗？</span><button data-action="exportSaved">存好了</button><button data-action="export">重新导出</button></div>`;
+}
+function markExported() {
+  db.meta.lastExport = db.meta.exportPending || nowIso();
+  delete db.meta.exportPending;
+  save(); toast('备份已记录'); render(true);
+}
 function exportBanner() {
   if (!db.entries.length && !db.balances.length) return '';
+  if (db.meta.exportPending) return pendingExportBanner();
   const d = daysSinceExport();
   if (d < db.settings.exportReminderDays) return '';
   const msg = d === Infinity ? '资料还没备份过。' : `已经 ${Math.floor(d)} 天没备份了。`;
@@ -973,7 +984,7 @@ VIEWS.settings = () => {
       <select class="input" name="month">${['待定', ...Array.from({ length: 12 }, (_, k) => String(k + 1))].map((m) => `<option value="${m}" ${String(r.month) === m ? 'selected' : ''}>${m === '待定' ? '待定' : m + '月'}</option>`).join('')}</select>
       <input class="input" name="amount" value="${r.amount}" inputmode="decimal" placeholder="金额">
       <button type="button" class="x" data-action="rowDel" aria-label="删除">×</button></div>`;
-  return `<section class="card"><h2>备份和同步</h2>
+  return `<section class="card"><h2>备份和同步</h2>${pendingExportBanner()}
     <div class="muted small" style="margin-bottom:10px">最后导出：${esc(last)}<br>共 ${live().length} 笔记录、${liveBalances().length} 个余额记录。${db.meta.persisted ? '' : '<br>提示：把 app 加到主画面，资料会保存得更稳。'}</div>
     <div class="stack">
       <button class="btn block" data-action="export">导出 CSV（存到 Google Drive）</button>
@@ -1347,8 +1358,8 @@ async function shareOrDownload(name, text, mime) {
   return true;
 }
 async function doExport() {
-  const ok = await shareOrDownload(`记账备份-${stamp()}.csv`, toCsv(), 'text/csv');
-  if (ok) { db.meta.lastExport = nowIso(); save(); toast('已导出'); render(true); }
+  db.meta.exportPending = nowIso(); save(); render(true);
+  if (await shareOrDownload(`记账备份-${stamp()}.csv`, toCsv(), 'text/csv')) markExported();
 }
 async function exportSettings() {
   await shareOrDownload(`记账设置-${stamp()}.json`, JSON.stringify({ app: 'family-ledger', settings: db.settings }, null, 2), 'application/json');
@@ -1427,6 +1438,7 @@ const ACTIONS = {
     render();
   },
   export: doExport,
+  exportSaved: markExported,
   exportSettings,
   pasteSettings,
   rowAdd: (el) => addRow(el.dataset.kind),
